@@ -167,6 +167,7 @@ QPushButton {{
     font-weight: 600;
     color: {TEXT};
 }}
+QPushButton:focus {{ border-color: {TEXT}; }}
 QPushButton:hover {{ background-color: {CARD_HOVER}; border-color: {ACCENT}; }}
 QPushButton:pressed {{ background-color: {CARD}; }}
 QPushButton:disabled {{ color: {TEXT_DIM}; border-color: {BORDER}; }}
@@ -180,9 +181,12 @@ QPushButton#primary {{
     padding: 16px 28px;
     border-radius: 14px;
 }}
+/* Focusrand zonder verspringen: 2px rand, 2px minder vulling. */
+QPushButton#primary:focus {{ border: 2px solid {TEXT}; padding: 14px 26px; }}
 QPushButton#primary:hover {{ background-color: {ACCENT_HOVER}; }}
 QPushButton#primary:pressed {{ background-color: {ACCENT_PRESSED}; }}
 QPushButton#primary:disabled {{ background-color: {BORDER}; color: {TEXT_DIM}; }}
+QPushButton#link:focus {{ color: {TEXT}; }}
 
 QPushButton#secondary {{ font-size: 15px; padding: 12px 22px; border-radius: 12px; }}
 QPushButton#big {{ font-size: 16px; padding: 15px 26px; border-radius: 14px; }}
@@ -200,6 +204,7 @@ QPushButton#smallPrimary {{
     padding: 6px 14px; border-radius: 10px; font-size: 13px;
     background-color: {ACCENT}; color: {ACCENT_TEXT}; border: none;
 }}
+QPushButton#smallPrimary:focus {{ border: 2px solid {TEXT}; padding: 4px 12px; }}
 
 QLineEdit, QComboBox, QSpinBox, QDateEdit, QTextEdit, QPlainTextEdit {{
     background-color: {INPUT_BG};

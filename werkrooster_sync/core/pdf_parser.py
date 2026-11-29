@@ -465,6 +465,7 @@ def _read_columns(reader, settings: Settings) -> Roster:
             roster.meldingen.append(f"Regel {waar} niet begrepen: “{regel}”")
 
     _plak_nachtdiensten(dagen, roster, settings)
+    _meld_nacht_op_grens(dagen, roster, settings)
     empty_day_is_vrij = bool((settings.rules or {}).get("empty_day_is_vrij", True))
     for dag in sorted(dagen):
         start = datetime(dag.year, dag.month, dag.day)
@@ -515,6 +516,26 @@ def _plak_nachtdiensten(dagen: dict[date, list[_Dienst]], roster: Roster,
         a.blokken += b.blokken
         a.memos += [m for m in b.memos if m not in a.memos]
         dagen[volgende].pop(0)
+
+
+def _meld_nacht_op_grens(dagen: dict[date, list[_Dienst]], roster: Roster,
+                         settings: Settings) -> None:
+    """A night shift on the last day of the period is cut at midnight; the
+    rest is in the next roster. Tell the user, so the short item makes sense."""
+    from .classifier import _keyword_category
+    if roster.periode is None:
+        return
+    laatste = roster.periode[1]
+    diensten = dagen.get(laatste)
+    if not diensten or not _TOT_MIDDERNACHT_RE.match(diensten[-1].soort):
+        return
+    keywords = (settings.rules or {}).get("keywords", {})
+    if _keyword_category(diensten[-1].soort, keywords) in ("negeren", "vrij", "afspraak"):
+        return
+    roster.meldingen.append(
+        f"De dienst van {laatste:%d-%m-%Y} eindigt om 00:00, op de grens van dit "
+        "rooster. Loopt hij door na middernacht, dan komt de rest met het "
+        "volgende rooster.")
 
 
 def _block_line(blok: dict[str, str]) -> str:

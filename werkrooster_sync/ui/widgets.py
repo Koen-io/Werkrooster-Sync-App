@@ -312,7 +312,7 @@ class DropZone(QFrame):
             self.files_selected.emit(paden)
 
     def dragEnterEvent(self, event: QDragEnterEvent):  # noqa: N802 (Qt API)
-        if self._actief and self._pdfs(event):
+        if self._actief and self._bestanden(event):
             event.acceptProposedAction()
             self._stijl(True)
 
@@ -321,17 +321,18 @@ class DropZone(QFrame):
 
     def dropEvent(self, event: QDropEvent):  # noqa: N802 (Qt API)
         self._stijl(False)
-        paden = self._pdfs(event)
+        paden = self._bestanden(event)
         if self._actief and paden:
             event.acceptProposedAction()
             self.files_selected.emit(paden)
 
     @staticmethod
-    def _pdfs(event) -> list[str]:
+    def _bestanden(event) -> list[str]:
+        # Ook wat geen pdf is: het hoofdvenster zegt dan waarom het niet kan.
         mime = event.mimeData()
         if not mime.hasUrls():
             return []
-        return [u.toLocalFile() for u in mime.urls() if u.toLocalFile().lower().endswith(".pdf")]
+        return [u.toLocalFile() for u in mime.urls() if u.toLocalFile()]
 
 
 class ToggleSwitch(QCheckBox):
@@ -365,6 +366,12 @@ class ToggleSwitch(QCheckBox):
         p.setBrush(track)
         p.drawRoundedRect(QRectF(0, y, self.TRACK_W, self.TRACK_H),
                           self.TRACK_H / 2, self.TRACK_H / 2)
+        if self.hasFocus():  # zichtbaar waar de Tab-toets staat
+            p.setPen(QPen(QColor(theme.TEXT), 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(1, y + 1, self.TRACK_W - 2, self.TRACK_H - 2),
+                              self.TRACK_H / 2, self.TRACK_H / 2)
+            p.setPen(Qt.PenStyle.NoPen)
         knob_x = self.TRACK_W - self.KNOB - 3 if on else 3
         p.setBrush(QColor(theme.BG if on else theme.TEXT_DIM))
         p.drawEllipse(QRectF(knob_x, y + 3, self.KNOB, self.KNOB))
@@ -465,6 +472,11 @@ class KeuzeKaart(QFrame):
                  icoon: str = "", parent=None):
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Ook met Tab en Enter/spatie te kiezen, en voorleesbaar.
+        # TabFocus: een muisklik geeft geen focusrand, de Tab-toets wel.
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAccessibleName(titel)
+        self.setAccessibleDescription(uitleg)
         self._gekozen = False
         self._stijl()
         self.titel = titel
@@ -501,7 +513,8 @@ class KeuzeKaart(QFrame):
             f"KeuzeKaart {{ background: {theme.SELECTED if self._gekozen else theme.CARD};"
             f" border: {2 if self._gekozen else 1}px solid "
             f"{theme.ACCENT if self._gekozen else theme.BORDER}; border-radius: 18px; }}"
-            f"KeuzeKaart:hover {{ border-color: {theme.ACCENT}; }}")
+            f"KeuzeKaart:hover {{ border-color: {theme.ACCENT}; }}"
+            f"KeuzeKaart:focus {{ border-color: {theme.TEXT}; }}")
 
     def zet_gekozen(self, aan: bool) -> None:
         self._gekozen = aan
@@ -512,3 +525,10 @@ class KeuzeKaart(QFrame):
     def mouseReleaseEvent(self, event):  # noqa: N802 (Qt API)
         if self.isEnabled() and self.rect().contains(event.position().toPoint()):
             self.clicked.emit()
+
+    def keyPressEvent(self, event):  # noqa: N802 (Qt API)
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            if not event.isAutoRepeat():  # toets ingehouden: één keer kiezen
+                self.clicked.emit()
+        else:
+            super().keyPressEvent(event)

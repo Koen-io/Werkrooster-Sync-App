@@ -14,7 +14,7 @@ import os
 import subprocess
 import sys
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..core.models import Shift
@@ -111,7 +111,7 @@ class IcsExportBackend(CalendarBackend):
             "METHOD:PUBLISH",
             *_VTIMEZONE,
         ]
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         for shift in self._buffer:
             lines.append("BEGIN:VEVENT")
             # Vaste UID (zie bijwerken.vaste_uids): opnieuw inlezen werkt dan
@@ -138,7 +138,7 @@ class IcsExportBackend(CalendarBackend):
                 lines.append("BEGIN:VALARM")
                 lines.append("ACTION:DISPLAY")
                 lines.append(f"DESCRIPTION:{_escape(shift.display_name)}")
-                lines.append(f"TRIGGER:-PT{int(shift.reminder_minutes)}M")
+                lines.append(f"TRIGGER:-PT{abs(int(shift.reminder_minutes))}M")
                 lines.append("END:VALARM")
             lines.append("END:VEVENT")
         lines.append("END:VCALENDAR")

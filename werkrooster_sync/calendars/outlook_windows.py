@@ -29,7 +29,10 @@ def _com():
         return win32com.client.Dispatch("Outlook.Application")
     except Exception as exc:  # pragma: no cover - windows only
         raise CalendarError(
-            "Kan Outlook niet openen. Is Microsoft Outlook geïnstalleerd?"
+            "Kan Outlook niet openen. De app werkt met het klassieke Outlook; "
+            "de “nieuwe Outlook” van Windows 11 laat zich niet aansturen. Zet in "
+            "Outlook de schakelaar “Nieuwe Outlook” uit, of kies bij Instellingen "
+            "“Een andere agenda”."
         ) from exc
 
 

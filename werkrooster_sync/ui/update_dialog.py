@@ -123,7 +123,7 @@ class UpdateDialog(QDialog):
                 min-height: 18px;
                 max-height: 18px;
                 text-align: center;
-                color: white;
+                color: transparent;  /* het percentage staat in de regel eronder */
                 font-size: 11px;
                 font-weight: 700;
             }}
@@ -214,6 +214,13 @@ class UpdateDialog(QDialog):
         return text[:limit] + ("…" if len(text) > limit else "")
 
     # ------------------------------------------------------------------
+    def reject(self) -> None:
+        # Esc of het kruisje tijdens het downloaden: de download loopt door en
+        # zou de app daarna onverwacht herstarten. Dan dus niet sluiten.
+        if self._worker is not None and self._worker.isRunning():
+            return
+        super().reject()
+
     def _start_download(self) -> None:
         self.install_btn.setEnabled(False)
         self.later_btn.setEnabled(False)
@@ -249,6 +256,9 @@ class UpdateDialog(QDialog):
             install_and_restart(self.update_info, path)
         except UpdateError as exc:
             self._on_failed(str(exc))
+        except OSError as exc:
+            self._on_failed(f"Installeren is niet gelukt ({exc.strerror or exc}). "
+                            "Probeer het later opnieuw.")
 
     def _on_failed(self, message: str) -> None:
         self.progress.setVisible(False)

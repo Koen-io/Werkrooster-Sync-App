@@ -106,9 +106,24 @@ def _keyword_category(summary: str, keywords: dict, eigen: list[str] = ()) -> st
     for sleutel in [t.value for t in _KEYWORD_PRIORITY] + list(eigen):
         for k in keywords.get(sleutel, []):
             k = k.strip().casefold()
-            if k and k in s and len(k) > best_len:
+            if k and len(k) > best_len and _begint_woord(s, k):
                 best_len, best = len(k), sleutel
     return best
+
+
+def _begint_woord(s: str, k: str) -> bool:
+    """Past trefwoord *k* op *s*? Een kort trefwoord (minder dan 5 letters)
+    alleen aan het begin van een woord: "rver" (rouwverlof) niet op "SERVER"
+    en "laat" niet op "Plaatsing". Een langer woord mag overal staan, zodat
+    "verlof" ook "Ouderschapsverlof" vangt."""
+    if len(k) >= 5:
+        return k in s
+    i = s.find(k)
+    while i >= 0:
+        if i == 0 or not s[i - 1].isalpha():
+            return True
+        i = s.find(k, i + 1)
+    return False
 
 
 def _als_soort(sleutel: str) -> tuple[ShiftType, str]:
@@ -136,12 +151,16 @@ def _indeel(shift: Shift, settings: Settings) -> tuple[ShiftType, str, bool]:
 
     duration_hours = (shift.end - shift.start).total_seconds() / 3600
     min_hours = float(settings.rules.get("min_shift_hours", 5))
-    if duration_hours < min_hours:
+    sleutel = settings.dienstsoort_voor(shift.start.hour * 60 + shift.start.minute)
+    # The first half of a night shift that the roster cuts at midnight (the
+    # rest is in the next roster) is short, but still a night shift.
+    tot_middernacht = (shift.end.time() == time(0, 0)
+                       and sleutel == ShiftType.NACHT.value)
+    if duration_hours < min_hours and not tot_middernacht:
         return ShiftType.AFSPRAAK, "", False
 
     # The start time decides the dienstsoort; one that falls in no time
     # window becomes "Dienst".
-    sleutel = settings.dienstsoort_voor(shift.start.hour * 60 + shift.start.minute)
     if sleutel:
         return (*_als_soort(sleutel), False)
     return ShiftType.DIENST, "", False

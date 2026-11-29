@@ -168,7 +168,12 @@ class MacCalendarBackend(CalendarBackend):
                 naam = parts[0].strip()
                 # Geen eigen nummer van Agenda (macOS 27): dan de naam als
                 # vast nummer, anders kan de app nooit bijwerken of verwijderen.
-                result.append((naam, parts[1].strip() or f"naam:{naam}"))
+                sleutel = parts[1].strip() or f"naam:{naam}"
+                # Twee agenda's met dezelfde naam en zonder eigen nummer zijn
+                # niet uit elkaar te houden: Agenda pakt altijd de eerste.
+                # Toon er dan één, zodat niemand denkt de tweede te kiezen.
+                if (naam, sleutel) not in result:
+                    result.append((naam, sleutel))
         return result
 
     def _cal(self, name: str, key: str) -> str:

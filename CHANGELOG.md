@@ -1,5 +1,19 @@
 # Wijzigingen
 
+## v2.2.0
+- Een nachtdienst op de laatste dag van je rooster, die doorloopt in het volgende rooster, komt nu als nachtdienst in je agenda. Eerst werd het een losse afspraak van anderhalf uur. De app zegt er ook bij dat de rest met het volgende rooster komt.
+- Codes in het rooster worden preciezer herkend. Een kort trefwoord (minder dan vijf letters) telt alleen nog als een woord ermee begint: een dienst die "SERVER" heet wordt niet meer als rouwverlof ("rver") gezien. Dat geldt ook voor trefwoorden die je zelf hebt toegevoegd.
+- Lees je meerdere roosters tegelijk in, dan draait "Ongedaan maken" ze nu allemaal terug. Eerst alleen het laatste.
+- Loopt een van meerdere roosters vast, dan zie je netjes wat er al wel in je agenda staat.
+- Windows: reageert Outlook niet meer (bijvoorbeeld omdat daar een venster op antwoord wacht), dan kun je de app na een minuut toch afsluiten. Eerst kon dat alleen via Taakbeheer.
+- Windows: heb je alleen de "nieuwe Outlook", dan legt de app uit dat hij het klassieke Outlook nodig heeft en wat je kunt doen.
+- Een update wordt niet meer aangeboden terwijl de app je agenda bijwerkt, en het updatevenster sluit niet meer per ongeluk tijdens het downloaden.
+- Zijn je instellingen beschadigd, dan meldt de app dat en bewaart hij het oude bestand. Eerst begon hij stil opnieuw.
+- De app is beter met het toetsenbord te bedienen: de keuzekaarten kies je met Tab en Enter, en je ziet waar je bent.
+- Sleep je per ongeluk een bestand dat geen pdf is naar de app, dan zegt hij dat.
+- Mac: twee agenda's met dezelfde naam die de app niet uit elkaar kan houden, staan nog maar één keer in de lijst.
+- Onder de motorkap: het bouwen en uitbrengen van de app is strenger beveiligd.
+
 ## v2.1.0
 - Een memo die in het rooster over twee regels loopt (bijvoorbeeld "Dienst: Maintenance PXF" met daaronder "Activiteit: SB Rotterdam") wordt nu goed gelezen. Zo'n dag werd eerst overgeslagen met de melding "regel niet begrepen".
 - Een dienst-memo zoals "Maintenance PXF" staat nu ook in de titel van het agenda-item, zodat je hem ziet zonder het item te openen.

@@ -121,10 +121,15 @@ def main() -> int:
         worker = _Worker(check_for_update, window)
 
         def on_found(update) -> None:
-            if update is not None:
-                from .ui.update_dialog import UpdateDialog
+            if update is None:
+                return
+            if getattr(window, "_bezig", False):
+                # Nooit herstarten terwijl de agenda wordt bijgewerkt.
+                QTimer.singleShot(30_000, lambda: on_found(update))
+                return
+            from .ui.update_dialog import UpdateDialog
 
-                UpdateDialog(update, current_version(), window).exec()
+            UpdateDialog(update, current_version(), window).exec()
 
         worker.done.connect(on_found)
         worker.failed.connect(lambda _msg: None)  # silent when offline

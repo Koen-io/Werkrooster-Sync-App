@@ -7,11 +7,15 @@ de instellingen gaan niet open.
 from __future__ import annotations
 
 import copy
-from datetime import date
+import logging
+import os
+import time
+from datetime import date, datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QFrame,
@@ -30,9 +34,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..calendars.base import CalendarError
 from ..calendars.ics_export import IcsExportBackend
 from ..calendars.registry import all_backends, get_backend
 from ..core import bijwerken as bw
+from ..core import settings as settings_mod
 from ..core.classifier import apply_classification, code_van, onbekende_codes
 from ..core.models import Shift, ShiftType
 from ..core.pdf_parser import Roster, read_roster
@@ -58,6 +64,11 @@ from .widgets import (
     periode_tekst,
     tijden,
 )
+
+log = logging.getLogger(__name__)
+
+#: Zo lang (seconden) zonder teken van de agenda-app mag de gebruiker toch afsluiten.
+VASTGELOPEN_NA = 60
 
 KOPPELING_NAAM = {"apple_calendar": "Apple Agenda", "outlook": "Outlook",
                   "ics_export": "Een andere agenda"}
@@ -165,6 +176,9 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.settings = Settings.load()
+        if settings_mod.laadprobleem:
+            melding = settings_mod.laadprobleem
+            QTimer.singleShot(0, lambda: QMessageBox.warning(self, "Instellingen", melding))
         self.roosters: list[Roster] = []
         self._ruw: dict[int, list[Shift]] = {}
         self.paden: list[str] = []
@@ -180,6 +194,7 @@ class MainWindow(QMainWindow):
         self._eenmalig: dict[str, str] = {}
         self._worker: _Worker | None = None
         self._bezig = False
+        self._laatste_teken = time.monotonic()
         self.uitkomst: bw.Uitkomst | None = None
 
         self.setWindowTitle("Werkrooster Sync")
@@ -247,14 +262,31 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):  # noqa: N802 (Qt API)
         if self._bezig:
-            QMessageBox.information(self, "Even wachten",
-                                    "De app is bezig met je agenda. Wacht tot hij klaar is, "
-                                    "dan kun je de app sluiten.")
-            event.ignore()
-            return
+            if time.monotonic() - self._laatste_teken < VASTGELOPEN_NA:
+                QMessageBox.information(self, "Even wachten",
+                                        "De app is bezig met je agenda. Wacht tot hij klaar is, "
+                                        "dan kun je de app sluiten.")
+                event.ignore()
+                return
+            # De agenda-app geeft al een tijd geen teken (Outlook kan op een
+            # eigen venster staan te wachten): bied een uitweg.
+            if QMessageBox.question(
+                    self, "De agenda reageert niet",
+                    "Je agenda-app reageert al een tijd niet. Kijk of daar een venster "
+                    "openstaat dat op een antwoord wacht.\n\nToch afsluiten? Dagen die al "
+                    "klaar zijn, blijven in je agenda staan. Lees het rooster daarna "
+                    "opnieuw in; de app maakt het dan af.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            log.warning("Afgesloten terwijl de agenda niet reageerde")
+            logging.shutdown()
+            os._exit(0)  # de achtergronddraad hangt in de agenda-app en stopt nooit
         super().closeEvent(event)
 
     def _start(self, fn, klaar, met_voortgang: bool = False) -> None:
+        self._laatste_teken = time.monotonic()
         self._zet_bezig(True)
         self._worker = _Worker(fn, self, met_voortgang=met_voortgang)
 
@@ -272,6 +304,7 @@ class MainWindow(QMainWindow):
         self._worker.start()
 
     def _op_voortgang(self, gedaan: int, totaal: int, _tekst: str) -> None:
+        self._laatste_teken = time.monotonic()
         self.voortgang.setRange(0, max(1, totaal))
         self.voortgang.setValue(gedaan)
         self.voortgang_lbl.setText(f"Bezig met je agenda: {gedaan} van {totaal}")
@@ -340,16 +373,23 @@ class MainWindow(QMainWindow):
             return
         self.drop_zone.toon_fout("")
         roosters = []
-        for pad in paden:
-            if not pad.lower().endswith(".pdf"):
-                self.drop_zone.toon_fout(f"“{Path(pad).name}” is geen pdf. Kies het "
-                                         "pdf-bestand “Medewerker Rooster” uit BVCM.")
-                return
-            try:
-                roosters.append(read_roster(pad, self.settings))
-            except Exception as exc:  # PdfParseError en kapotte bestanden
-                self.drop_zone.toon_fout(f"“{Path(pad).name}” kon niet worden gelezen. {exc}")
-                return
+        # ponytail: inlezen op de schermdraad (een pdf kost een fractie van een
+        # seconde); naar een achtergronddraad als roosters merkbaar traag worden.
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for pad in paden:
+                if not pad.lower().endswith(".pdf"):
+                    self.drop_zone.toon_fout(f"“{Path(pad).name}” is geen pdf. Kies het "
+                                             "pdf-bestand “Medewerker Rooster” uit BVCM.")
+                    return
+                try:
+                    roosters.append(read_roster(pad, self.settings))
+                except Exception as exc:  # PdfParseError en kapotte bestanden
+                    self.drop_zone.toon_fout(
+                        f"“{Path(pad).name}” kon niet worden gelezen. {exc}")
+                    return
+        finally:
+            QApplication.restoreOverrideCursor()
         self.paden = list(paden)
         self.roosters = bw.op_rangvolgorde(roosters)
         self._ruw = {id(r): copy.deepcopy(r.shifts) for r in self.roosters}
@@ -924,11 +964,19 @@ class MainWindow(QMainWindow):
             beheer = bw.Beheer.laad()
             totaal = bw.Uitkomst()
             gebruikt = []
+            # Eén ronde: ongedaan maken draait straks alle roosters terug.
+            ronde = datetime.now().isoformat()
             for i, (r, plan) in enumerate(zip(roosters, plannen)):
                 if any(_overlapt(r, eerder) for eerder in roosters[:i]):
                     # Een eerder rooster heeft deze dagen net veranderd.
-                    plan = bw.maak_plan(r, r.shifts, backend, s, beheer, keuzes)
-                uit = bw.voer_uit(plan, backend, beheer, keuzes, voortgang)
+                    try:
+                        plan = bw.maak_plan(r, r.shifts, backend, s, beheer, keuzes)
+                    except CalendarError as exc:
+                        # Wat al in de agenda staat, moet op het klaar-scherm komen.
+                        totaal.fouten.append(
+                            f"Een van de roosters is niet verwerkt: {exc}")
+                        continue
+                uit = bw.voer_uit(plan, backend, beheer, keuzes, voortgang, ronde)
                 gebruikt.append(plan)
                 totaal.toegevoegd += uit.toegevoegd
                 totaal.bijgewerkt += uit.bijgewerkt

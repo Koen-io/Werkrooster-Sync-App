@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +20,10 @@ from .models import DEFAULT_NAMES, ShiftType
 
 APP_NAME = "WerkroosterSync"
 log = logging.getLogger(__name__)
+
+#: Wat er bij de laatste Settings.load() misging ("" = niets); het
+#: hoofdvenster meldt dit één keer aan de gebruiker.
+laadprobleem = ""
 
 
 def _portable_dir() -> Path:
@@ -464,15 +469,35 @@ class Settings:
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Settings":
+        global laadprobleem
         p = path or settings_path()
+        laadprobleem = ""
+        kapot = False
         # A damaged file falls back on the backup of the previous save.
         for candidate in (p, p.with_name(p.name + ".bak")):
             if not candidate.exists():
                 continue
             try:
-                data = json.loads(candidate.read_text(encoding="utf-8"))
+                # utf-8-sig: Kladblok zet soms een onzichtbaar teken (BOM) vooraan.
+                data = json.loads(candidate.read_text(encoding="utf-8-sig"))
                 if isinstance(data, dict):
+                    if kapot:
+                        laadprobleem = (
+                            "Je instellingen waren beschadigd. De app heeft de vorige "
+                            "bewaarde versie teruggezet. Kijk ze even na bij Instellingen.")
                     return cls.from_dict(data)
+                raise ValueError("geen instellingen")
             except (ValueError, OSError, TypeError, AttributeError, KeyError, RecursionError):
                 log.exception("Instellingen onleesbaar: %s", candidate.name)
+                if candidate == p:
+                    kapot = True
+                    try:  # bewaren vóór de volgende save het overschrijft
+                        shutil.copy2(p, p.with_name(p.name + ".kapot"))
+                    except OSError:
+                        pass
+        if kapot:
+            laadprobleem = (
+                "Je instellingen konden niet worden gelezen. De app begint opnieuw met "
+                "de standaardinstellingen; kies je agenda opnieuw. Het beschadigde "
+                f"bestand is bewaard als {p.name}.kapot.")
         return cls()

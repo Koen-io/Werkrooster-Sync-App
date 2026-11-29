@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -720,7 +720,9 @@ def _item_uit(d: dict | None) -> AgendaItem | None:
         return None
     d = dict(d)
     d["start"], d["end"] = datetime.fromisoformat(d["start"]), datetime.fromisoformat(d["end"])
-    return AgendaItem(**d)
+    # Een journaal van een oudere of nieuwere versie kan andere velden hebben.
+    bekend = {f.name for f in fields(AgendaItem)}
+    return AgendaItem(**{k: v for k, v in d.items() if k in bekend})
 
 
 class _Journaal:
@@ -730,6 +732,7 @@ class _Journaal:
     niets gebeurt, laat de vorige bijwerking ongedaan te maken. Is de vorige
     bijwerking niet afgemaakt (de app viel uit), dan hoort deze ronde daarbij
     en wordt het journaal aangevuld; ongedaan maken draait dan beide terug.
+    Hetzelfde geldt voor meerdere roosters in één keer (dezelfde "ronde").
     """
 
     def __init__(self, kop: dict):
@@ -741,12 +744,19 @@ class _Journaal:
         pad = journaal_pad()
         pad.parent.mkdir(parents=True, exist_ok=True)
         oud = _lees_journaal()
-        if (oud and not any(r.get("fase") == "einde" for r in oud)
+        zelfde_ronde = bool(self.kop.get("ronde")) and bool(oud) and (
+            oud[0].get("ronde") == self.kop["ronde"])
+        # Afgerond = na de laatste start ("begin" of "verder") volgt een "einde".
+        # Niet "ergens een einde": bij meerdere roosters sloot het eerste al af.
+        loop = [r.get("fase") for r in oud if r.get("fase") in ("begin", "verder", "einde")]
+        afgerond = bool(loop) and loop[-1] == "einde"
+        if (oud and (zelfde_ronde or not afgerond)
                 and oud[0].get("sleutel") == self.kop["sleutel"]
                 and oud[0].get("backend") == self.kop["backend"]):
             self.n = max((r.get("n", 0) for r in oud), default=0)
             self._fh = open(pad, "a", encoding="utf-8")
-            self.schrijf({"fase": "verder"})
+            # Met het bereik: dit rooster kan over andere dagen gaan.
+            self.schrijf({"fase": "verder", "bereik": self.kop["bereik"]})
         else:
             self._fh = open(pad, "w", encoding="utf-8")
             self.schrijf({"fase": "begin", **self.kop})
@@ -803,8 +813,11 @@ def _dag_klopt(gelezen: list[Gelezen], plan: Plan, dp: DagPlan) -> bool:
 
 
 def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
-             keuzes: Keuzes | None = None, voortgang=None) -> Uitkomst:
-    """Voer het plan uit. Een dag gaat helemaal of helemaal niet."""
+             keuzes: Keuzes | None = None, voortgang=None, ronde: str = "") -> Uitkomst:
+    """Voer het plan uit. Een dag gaat helemaal of helemaal niet.
+
+    Meerdere roosters achter elkaar met dezelfde *ronde* komen in één
+    journaal, zodat ongedaan maken ze allemaal terugdraait."""
     keuzes = keuzes or Keuzes()
     uit = Uitkomst()
     werk = [d for d in plan.dagen if d.stappen and not d.keuze_nodig]
@@ -831,6 +844,7 @@ def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
         "backend": backend.id,
         "bereik": [plan.bereik[0].isoformat(), plan.bereik[1].isoformat()],
         "beheer_voor": beheer.data["agendas"].get(sleutel),
+        "ronde": ronde,
     })
     gedaan_dagen: list[DagPlan] = []
     totaal = sum(len(d.stappen) for d in werk)
@@ -926,7 +940,13 @@ def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
             else:
                 d, g = _rang(plan.definitief, plan.gegenereerd)
                 dagen[f"{dp.dag:%Y%m%d}"] = {"def": d, "gen": g, "inhoud": dp.dag_inhoud}
-        beheer.bewaar()
+        try:
+            beheer.bewaar()
+        except OSError as exc:
+            # De agenda is al bijgewerkt: meld het, maar laat de uitkomst staan.
+            log.exception("beheer.json bewaren mislukt")
+            uit.fouten.append("Je agenda is bijgewerkt, maar de app kon zijn eigen "
+                              f"aantekeningen niet opslaan ({exc.strerror or exc}).")
         klaar = True
     finally:
         if klaar:
@@ -1009,7 +1029,9 @@ def maak_ongedaan(backend: CalendarBackend, beheer: Beheer) -> Ongedaan:
         elif r["fase"] in ("teruggezet", "ongedaan"):
             al_terug.add(r["n"])
     try:
-        van, tot = (datetime.fromisoformat(x) for x in kop["bereik"])
+        bereiken = [r["bereik"] for r in regels if r.get("bereik")]
+        van = min(datetime.fromisoformat(b[0]) for b in bereiken)
+        tot = max(datetime.fromisoformat(b[1]) for b in bereiken)
         nu = {g.item.native_id: g for g in _lees(backend, agenda, nummer, van, tot)}
     except (CalendarError, KeyError, ValueError) as exc:
         uit.fouten.append(f"Kan de agenda niet lezen: {exc}")
@@ -1067,8 +1089,9 @@ def maak_ongedaan(backend: CalendarBackend, beheer: Beheer) -> Ongedaan:
                 backend.delete_item(agenda, nummer, staat.item.native_id)
                 nu.pop(staat.item.native_id, None)
             else:
-                backend.update_item(agenda, nummer, AgendaItem(
-                    **{**asdict(voor), "native_id": staat.item.native_id}))
+                terug = AgendaItem(**{**asdict(voor), "native_id": staat.item.native_id})
+                backend.update_item(agenda, nummer, terug)
+                nu[terug.native_id] = Gelezen.van(terug)
             uit.hersteld += 1
             gedaan(n)
         except CalendarError as exc:
