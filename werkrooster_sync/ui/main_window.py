@@ -213,10 +213,11 @@ class MainWindow(QMainWindow):
         kop.setSpacing(12)
         kop.addWidget(label("Werkrooster Sync", "appTitle"))
         kop.addStretch()
+        self.nieuw_btn = knop("Wat is er nieuw", "secondary", self.open_wijzigingen)
         self.handleiding_btn = knop("Handleiding", "secondary", self.open_handleiding)
         self.feedback_btn = knop("Feedback", "secondary", self.open_feedback)
         self.settings_btn = knop("Instellingen", "secondary", self.open_settings)
-        for b in (self.handleiding_btn, self.feedback_btn, self.settings_btn):
+        for b in (self.nieuw_btn, self.handleiding_btn, self.feedback_btn, self.settings_btn):
             kop.addWidget(b)
         root.addLayout(kop)
         self.stappen = StepBar()
@@ -1249,6 +1250,11 @@ class MainWindow(QMainWindow):
         pdf = asset_path("handleiding.pdf")
         if pdf.exists():
             open_path(pdf)
+
+    def open_wijzigingen(self) -> None:
+        from .wijzigingen_dialog import WijzigingenDialog
+
+        WijzigingenDialog(self).exec()
 
     def open_feedback(self) -> None:
         from .feedback_dialog import FeedbackDialog

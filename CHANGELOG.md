@@ -1,5 +1,9 @@
 # Wijzigingen
 
+## v2.3.0
+- Nieuw: de knop "Wat is er nieuw" bovenin. Je ziet daar wat er in deze versie veranderd is, en met één klik ook wat er in de vier versies daarvoor veranderde. Het staat in de app zelf, dus je hebt er geen internet voor nodig.
+- De handleiding legt de nieuwe knop uit.
+
 ## v2.2.0
 - Een nachtdienst op de laatste dag van je rooster, die doorloopt in het volgende rooster, komt nu als nachtdienst in je agenda. Eerst werd het een losse afspraak van anderhalf uur. De app zegt er ook bij dat de rest met het volgende rooster komt.
 - Codes in het rooster worden preciezer herkend. Een kort trefwoord (minder dan vijf letters) telt alleen nog als een woord ermee begint: een dienst die "SERVER" heet wordt niet meer als rouwverlof ("rver") gezien. Dat geldt ook voor trefwoorden die je zelf hebt toegevoegd.

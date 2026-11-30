@@ -222,4 +222,13 @@ dlg = w.findChildren(SettingsPanel)[-1]
 for i in range(dlg.tabs.count()):
     dlg.tabs.setCurrentIndex(i)
     foto(w, f"10-instellingen-{i+1}.png")
+
+# Wat is er nieuw: de versie die bovenaan de ingebakken lijst staat.
+from werkrooster_sync.core.wijzigingen import ingebakken_wijzigingen  # noqa: E402
+from werkrooster_sync.ui import wijzigingen_dialog  # noqa: E402
+
+wijzigingen_dialog.current_version = lambda: ingebakken_wijzigingen(1)[0][0]
+nieuw = wijzigingen_dialog.WijzigingenDialog(w)
+nieuw.show()
+foto(nieuw, "11-wat-is-er-nieuw.png")
 print("klaar")
