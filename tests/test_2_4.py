@@ -77,3 +77,9 @@ def test_ongedaan_maken_na_concept_en_definitief_in_een_ronde_laat_niets_achter(
     assert len(stand(agenda)) == 2
     terug = b.maak_ongedaan(agenda, b.Beheer.laad())
     assert not terug.fouten and stand(agenda) == []
+
+
+def test_mac_herinnering_lezen():
+    from werkrooster_sync.calendars.macos_calendar import _minuten_vooraf
+    assert [_minuten_vooraf(t) for t in ("-60", "0", "-30,0", "", "missing value", "540")] == [
+        60, 0, 30, None, None, None]

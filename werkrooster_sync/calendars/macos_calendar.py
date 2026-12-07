@@ -68,11 +68,14 @@ def _eind_uit_agenda(start: datetime, eind: datetime, all_day: bool) -> datetime
 
 
 def _minuten_vooraf(tekst: str) -> int | None:
-    """Agenda geeft "-60" voor een uur vooraf; leeg = geen herinnering."""
+    """Agenda geeft "-60" voor een uur vooraf; leeg = geen herinnering. Een
+    melding ná het begin (bij een hele dag: "om 9:00") zet de app nooit zelf:
+    die telt als geen herinnering en blijft dan met rust."""
     try:
-        return max(0, -int(float(tekst.strip().replace(",", "."))))
+        minuten = -int(float(tekst.strip().replace(",", ".")))
     except ValueError:
         return None
+    return minuten if minuten >= 0 else None
 
 
 def _run(script: str, timeout: int = 120) -> str:
