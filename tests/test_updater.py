@@ -254,3 +254,17 @@ def test_updatemelding_zonder_downloaduitleg(monkeypatch):
     _nep_internet(monkeypatch, json.dumps(release).encode())
     info = updater_mod.check_for_update("darwin")
     assert info.notes == "### Wat is er nieuw\n\n- Iets"
+
+
+def test_windows_herstart_na_update(monkeypatch, tmp_path):
+    """Na het wisselen start de nieuwe exe met een schone PyInstaller-omgeving."""
+    import pytest
+    from werkrooster_sync.core import updater
+
+    gestart = {}
+    monkeypatch.setattr(updater, "_swap_windows_exe", lambda nieuw, huidig: None)
+    monkeypatch.setattr(updater.subprocess, "Popen",
+                        lambda cmd, **kw: gestart.update(cmd=cmd, **kw))
+    with pytest.raises(SystemExit):
+        updater._install_windows(tmp_path / "nieuw.exe")
+    assert gestart["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"

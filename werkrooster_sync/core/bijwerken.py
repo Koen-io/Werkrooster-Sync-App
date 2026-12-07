@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -123,7 +124,14 @@ class Gewenst:
             # the roster (a shift that became Vrij loses it).
             location=(bestaand.location if bestaand and (bestaand.location or "").strip()
                       not in ("", WERKLOCATIE) else self.location),
-            reminder_minutes=self.reminder_minutes,
+            # Een herinnering die er al staat blijft zolang het dezelfde soort
+            # dienst is (die kan de gebruiker zelf gezet hebben). Wordt Vrij een
+            # dienst of andersom, dan volgt de herinnering het rooster.
+            reminder_minutes=(
+                bestaand.reminder_minutes
+                if bestaand and bestaand.reminder_minutes is not None
+                and _soortnaam(bestaand.title) == _soortnaam(self.titel)
+                else self.reminder_minutes),
         )
 
 
@@ -437,6 +445,11 @@ def _dag_inhoud(shifts: list[Shift]) -> str:
 
 def _basis(titel: str) -> str:
     return titel.split(" - ")[0].strip().casefold()
+
+
+def _soortnaam(titel: str) -> str:
+    """ "Ochtend (concept) - QRA" -> "ochtend": concept of niet is dezelfde soort."""
+    return _basis(titel).replace(" (concept)", "")
 
 
 def _eigen_items(gelezen: list[Gelezen], eigenaar: str, dag: date) -> list[Gelezen]:
@@ -812,6 +825,23 @@ def _dag_klopt(gelezen: list[Gelezen], plan: Plan, dp: DagPlan) -> bool:
             and sorted(e.inhoud for e in eigen) == sorted(g.inhoud for g in dp.gewenst))
 
 
+#: Wachttijden (seconden) voor opnieuw teruglezen. Een agenda die met iCloud
+#: of Exchange synchroniseert geeft vlak na het schrijven soms nog even de
+#: oude versie terug (gemeten 7-12-2026: 5 van 23 dagen, sync liep 9 s na).
+HERLEES = (2.0, 4.0, 6.0)
+
+
+def _lees_na(backend: CalendarBackend, plan: Plan, dagen: list[DagPlan]) -> list[Gelezen]:
+    """Lees terug na het schrijven; klopt een dag nog niet, wacht en lees opnieuw."""
+    for wacht in (0, *HERLEES):
+        time.sleep(wacht)
+        gelezen = _lees(backend, plan.agenda, plan.agenda_nummer, *plan.bereik)
+        if all(_dag_klopt(gelezen, plan, d) for d in dagen):
+            break
+        log.warning("Teruglezen klopt nog niet (na %ss wachten)", wacht)
+    return gelezen
+
+
 def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
              keuzes: Keuzes | None = None, voortgang=None, ronde: str = "") -> Uitkomst:
     """Voer het plan uit. Een dag gaat helemaal of helemaal niet.
@@ -894,7 +924,7 @@ def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
                 # Eerste dag: geeft de agenda terug wat de app schreef? Zo
                 # niet, dan stoppen vóór er meer dagen geraakt worden.
                 try:
-                    proef = _lees(backend, plan.agenda, plan.agenda_nummer, *plan.bereik)
+                    proef = _lees_na(backend, plan, [dp])
                 except CalendarError as exc:
                     uit.fouten.append(f"Controle na de eerste dag mislukt: {exc}")
                     proef = None
@@ -915,7 +945,7 @@ def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
 
         # Terugkijken: een dag telt pas als de agenda echt gelijk is aan het rooster.
         try:
-            na = _lees(backend, plan.agenda, plan.agenda_nummer, *plan.bereik)
+            na = _lees_na(backend, plan, gedaan_dagen)
         except CalendarError as exc:
             uit.fouten.append(f"Controle achteraf mislukt: {exc}")
             return uit
@@ -927,7 +957,10 @@ def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
         for dp in controle:
             if not _dag_klopt(na, plan, dp):
                 if dp in gedaan_dagen:
-                    uit.niet_bijgewerkt[dp.dag] = "na het schrijven klopte de dag niet"
+                    log.warning("Dag %s staat na het schrijven anders in de agenda", dp.dag)
+                    uit.niet_bijgewerkt[dp.dag] = (
+                        "de agenda liet de wijziging nog niet zien. Lees het rooster "
+                        "straks nog eens in, dan kijkt de app het opnieuw na")
                 continue
             if dp in gedaan_dagen:
                 uit.dagen_klaar.append(dp.dag)
@@ -1067,7 +1100,13 @@ def maak_ongedaan(backend: CalendarBackend, beheer: Beheer) -> Ongedaan:
                 # als "verwijder" in het journaal staan: maar één keer terugzetten.
                 if (("nummer" in r or voor.native_id not in nu)
                         and voor.native_id not in teruggezet_ids):
-                    backend.add_item(agenda, nummer, AgendaItem(**{**asdict(voor), "native_id": ""}))
+                    nieuw = backend.add_item(
+                        agenda, nummer, AgendaItem(**{**asdict(voor), "native_id": ""}))
+                    # Het item heeft nu een ander nummer. Een eerdere stap van
+                    # dezelfde ronde (een ander rooster dat het toevoegde) zoekt
+                    # het onder het oude: daar moet het weer te vinden zijn.
+                    nu[voor.native_id] = Gelezen.van(
+                        AgendaItem(**{**asdict(voor), "native_id": nieuw}))
                     teruggezet_ids.add(voor.native_id)
                     uit.hersteld += 1
                 for m, rr in stappen.items():  # ook de dubbele vermelding afvinken

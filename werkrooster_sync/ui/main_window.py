@@ -820,7 +820,9 @@ class MainWindow(QMainWindow):
         vl.addLayout(rij)
         for dag, (veld, reden) in sorted(self._vraagdagen.items()):
             regel = QHBoxLayout()
+            regel.setSpacing(14)
             vink = QCheckBox(dag_kort(dag))
+            vink.setMinimumWidth(120)  # datums onder elkaar, uitleg op één lijn
             vink.setChecked(dag in getattr(self.keuzes, veld))
             vink.toggled.connect(lambda aan, d=dag, v=veld: self._kies_dag(v, d, aan))
             regel.addWidget(vink)
@@ -846,9 +848,9 @@ class MainWindow(QMainWindow):
             r.addSpacing(16)
         else:
             r.addWidget(Stip(kleur, 16))
-        n = QLabel(naam if len(naam) <= 16 else naam[:15] + "…")
+        n = QLabel(naam if len(naam) <= 17 else naam[:16] + "…")
         n.setToolTip(naam)
-        n.setFixedWidth(124)
+        n.setFixedWidth(160)  # "Ochtend (concept)" past
         n.setStyleSheet(f"font-size: 17px; font-weight: 700; "
                         f"color: {theme.TEXT_DIM if gedimd else theme.TEXT};")
         r.addWidget(n)
@@ -1031,6 +1033,7 @@ class MainWindow(QMainWindow):
         rij.addStretch()
         self.nog_een_btn = knop("Nog een rooster inlezen", "primary", self.reset_file)
         self.nog_een_btn.setMinimumWidth(280)
+        self.nog_een_btn.setMinimumHeight(60)  # even hoog als de knop ernaast
         rij.addWidget(self.nog_een_btn)
         rij.addSpacing(12)
         self.ongedaan_btn = knop("Ongedaan maken", "big", self.maak_ongedaan)
@@ -1058,6 +1061,7 @@ class MainWindow(QMainWindow):
         self.stappen.zet(2)
         self.pagina.setCurrentIndex(2)
         leeg_layout(self.niet_vak)
+        self.klaar_info.parentWidget().setVisible(True)
 
     def _klaar_bijgewerkt(self, resultaat) -> None:
         uit, gebruikt = resultaat
@@ -1095,8 +1099,15 @@ class MainWindow(QMainWindow):
                 vl.addWidget(label(f"{dag_kort(dag)}: {reden}", "statusDim", wrap=True))
             for f in uit.fouten if gedaan else []:
                 vl.addWidget(label(f, "statusError", wrap=True))
+            # Past het scherm niet in de hoogte, dan drukt Qt deze regels in
+            # elkaar: geef ze hun volle hoogte en laat de tip onderaan weg.
+            for regel in vak.findChildren(QLabel):
+                regel.setMinimumHeight(regel.heightForWidth(620 - 44))
+            self.klaar_info.parentWidget().setVisible(False)
             self.niet_vak.addWidget(vak, alignment=Qt.AlignmentFlag.AlignCenter)
-        self.ongedaan_btn.setVisible(bw.kan_ongedaan())
+        # Alleen na een ronde die zelf iets veranderde: anders draait de knop
+        # de bijwerking van een vorige keer terug.
+        self.ongedaan_btn.setVisible(bool(gedaan) and bw.kan_ongedaan())
         self.veranderd_btn.setVisible(bool(uit.dagen_klaar))
         self.klaar_info_lbl.setText(
             "Krijg je een nieuw rooster? Lees het gewoon opnieuw in. De app past alleen aan "
@@ -1219,6 +1230,7 @@ class MainWindow(QMainWindow):
         panel.saved.connect(lambda: self._na_instellingen())
         panel.cancelled.connect(self._sluit_extra)
         panel.instelhulp.connect(self.open_instelhulp)
+        panel.agenda_kiezen.connect(self.open_agenda_kiezen)
         self._toon_extra(panel)
 
     def _voorbeeld_shifts(self) -> list[Shift]:

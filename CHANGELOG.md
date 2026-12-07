@@ -1,5 +1,20 @@
 # Wijzigingen
 
+## v2.4.0
+- Opgelost: de melding "na het schrijven klopte de dag niet" terwijl je agenda gewoon goed was bijgewerkt. Een agenda die met iCloud of Exchange meeloopt, liet een wijziging soms een paar tellen te laat zien. De app wacht nu even en kijkt opnieuw voordat hij iets meldt. Komt het toch nog voor, dan staat er in gewone woorden wat je kunt doen.
+- De herinnering gaat nu mee als een dag verandert. Wordt een vrije dag een dienst, dan krijgt die dienst zijn herinnering. Had je zelf een andere herinnering ingesteld en blijft het dezelfde soort dienst, dan blijft de jouwe staan. Had je de herinnering helemaal weggehaald, dan komt hij terug zodra die dag in het rooster verandert. Op de Mac laat Agenda een herinnering niet weghalen: een dienst die Vrij wordt, houdt daar zijn melding.
+- In Instellingen zie je nu in welke agenda je rooster komt, met een knop "Andere agenda".
+- "Ongedaan maken" laat niets meer achter als je een concept en een definitief rooster tegelijk had ingelezen. De knop staat er alleen nog als er deze keer echt iets veranderd is; eerst kon je er per ongeluk de bijwerking van een vorige keer mee terugdraaien.
+- De instelhulp verandert je herinneringen niet meer als je daar niets aan doet. Eerst zette hij ze stil allemaal gelijk.
+- De instelhulp kiest niet meer vanzelf de eerste agenda uit de lijst als je er meerdere hebt: je kiest hem zelf.
+- Een dag waarop de app een regel niet kon lezen, wordt niet meer als "Vrij" in je agenda gezet.
+- Een afspraak uit een conceptrooster (bijvoorbeeld CONSIG) krijgt nu ook "(concept)" in de titel.
+- Een halve dag verlof op een dag waarop je ook werkt, blijft een blok met de juiste tijden. Eerst leek de hele dag vrij.
+- Een korte dienst (korter dan vijf uur) heet nu gewoon Ochtend, Laat of Nacht in plaats van "DIENST".
+- Kent de app een code met tijden niet, dan vraagt hij één keer wat het is. Eerst werd het stil een gewone dienst.
+- Het scherm waar je aanvinkt wat het rooster mag vervangen, is beter leesbaar: datum en uitleg staan niet meer tegen elkaar aan.
+- Windows: de app start betrouwbaarder opnieuw op na een update.
+
 ## v2.3.0
 - Nieuw: de knop "Wat is er nieuw" bovenin. Je ziet daar wat er in deze versie veranderd is, en met één klik ook wat er in de vier versies daarvoor veranderde. Het staat in de app zelf, dus je hebt er geen internet voor nodig.
 - De handleiding legt de nieuwe knop uit.

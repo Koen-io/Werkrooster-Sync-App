@@ -472,6 +472,10 @@ def _read_columns(reader, settings: Settings) -> Roster:
         diensten = dagen[dag]
         if empty_day_is_vrij and not diensten and dag not in roster.onbegrepen:
             diensten = [_Dienst("Vrij")]
+        if dag in roster.onbegrepen:
+            # Een regel van deze dag is niet gelezen: dan zegt "[Rust]" niet
+            # dat het een vrije dag is, er kan net zo goed een dienst staan.
+            diensten = [d for d in diensten if "[rust]" not in d.soort.casefold()]
         for dienst in diensten:
             # "Dienst: Maintenance PXF" first, then "Activiteit: SB Rotterdam";
             # times in a memo ("(08:00-17:30 uur)") are left out of the title.

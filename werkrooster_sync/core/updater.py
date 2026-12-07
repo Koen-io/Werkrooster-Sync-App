@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform as _platform
 import re
 import shutil
@@ -355,5 +356,8 @@ def _swap_windows_exe(exe_path: Path, current: Path) -> None:
 def _install_windows(exe_path: Path) -> None:
     current = Path(sys.executable).resolve()
     _swap_windows_exe(exe_path, current)
-    subprocess.Popen([str(current)], close_fds=True)
+    # Zonder dit hergebruikt de nieuwe exe de uitgepakte map van de oude,
+    # en die verdwijnt zodra dit proces stopt (PyInstaller, één bestand).
+    subprocess.Popen([str(current)], close_fds=True,
+                     env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
     raise SystemExit(0)

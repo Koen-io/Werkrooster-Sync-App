@@ -141,8 +141,7 @@ class FeedbackDialog(QDialog):
         self._layout.addWidget(self.message_edit)
 
         self.log_check = QCheckBox(
-            "Logboek meesturen (wat de app deed en welke fouten er waren; "
-            "geen roosterinhoud)"
+            "Logboek meesturen (wat de app deed en welke fouten; geen roosterinhoud)"
         )
         self.log_check.toggled.connect(self._toon_logboek)
         self._layout.addWidget(self.log_check)

@@ -149,6 +149,9 @@ def _indeel(shift: Shift, settings: Settings) -> tuple[ShiftType, str, bool]:
         # the user once what such a code is.
         return ShiftType.AFSPRAAK, "", True
 
+    # "DIENST" is het gewone woord voor een dienst. Elke andere code zonder
+    # trefwoord is onbekend: indelen op tijd, maar wel één keer navragen.
+    is_dienst = code_van(shift).casefold().startswith("dienst")
     duration_hours = (shift.end - shift.start).total_seconds() / 3600
     min_hours = float(settings.rules.get("min_shift_hours", 5))
     sleutel = settings.dienstsoort_voor(shift.start.hour * 60 + shift.start.minute)
@@ -156,14 +159,14 @@ def _indeel(shift: Shift, settings: Settings) -> tuple[ShiftType, str, bool]:
     # rest is in the next roster) is short, but still a night shift.
     tot_middernacht = (shift.end.time() == time(0, 0)
                        and sleutel == ShiftType.NACHT.value)
-    if duration_hours < min_hours and not tot_middernacht:
-        return ShiftType.AFSPRAAK, "", False
+    if duration_hours < min_hours and not tot_middernacht and not is_dienst:
+        return ShiftType.AFSPRAAK, "", not is_dienst
 
     # The start time decides the dienstsoort; one that falls in no time
     # window becomes "Dienst".
     if sleutel:
-        return (*_als_soort(sleutel), False)
-    return ShiftType.DIENST, "", False
+        return (*_als_soort(sleutel), not is_dienst)
+    return ShiftType.DIENST, "", not is_dienst
 
 
 def classify(shift: Shift, settings: Settings) -> ShiftType:
@@ -187,6 +190,8 @@ def apply_classification(shifts: list[Shift], settings: Settings) -> list[Shift]
     for shift in shifts:
         extract_summary_times(shift, settings)
         shift.shift_type, shift.soort, shift.onbekend = _indeel(shift, settings)
+    werkdagen = {x.start.date() for x in shifts if x.shift_type in _WERK}
+    for shift in shifts:
         # Keep a concept flag set by the parser (PDF rosters carry it in the
         # document title instead of per-item [C1]/[C2] prefixes).
         shift.is_concept = shift.is_concept or bool(
@@ -202,6 +207,9 @@ def apply_classification(shifts: list[Shift], settings: Settings) -> list[Shift]
                 title = _TIME_RANGE_RE.sub("", title)
                 title = re.sub(r"\s+", " ", title).strip(" -–—")
             shift.display_name = title or settings.name_for(shift.sleutel)
+            if (shift.shift_type == ShiftType.AFSPRAAK and shift.is_concept
+                    and settings.rules.get("mark_concept", True)):
+                shift.display_name += " (concept)"
         else:
             shift.display_name = settings.name_for(shift.sleutel)
             if settings.rules.get("mark_concept", True) and shift.is_concept:
@@ -223,7 +231,11 @@ def apply_classification(shifts: list[Shift], settings: Settings) -> list[Shift]
             shift.reminder_minutes = None
         else:
             shift.reminder_minutes = settings.reminder_for(shift.sleutel)
-            if settings.display_for(shift.sleutel) == "all_day":
+            # Verlof met uren op een dag waarop je ook werkt is een halve
+            # dag vrij: dat blijft een blok, anders lijkt de hele dag vrij.
+            deel_vrij = (shift.shift_type == ShiftType.VRIJ and not shift.all_day
+                         and shift.start.date() in werkdagen)
+            if settings.display_for(shift.sleutel) == "all_day" and not deel_vrij:
                 if not shift.all_day:
                     # Keep the real shift times visible in the item's notes.
                     times = f"Diensttijden: {shift.start:%H:%M}–{shift.end:%H:%M}"

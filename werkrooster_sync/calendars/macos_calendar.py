@@ -67,6 +67,14 @@ def _eind_uit_agenda(start: datetime, eind: datetime, all_day: bool) -> datetime
     return eind
 
 
+def _minuten_vooraf(tekst: str) -> int | None:
+    """Agenda geeft "-60" voor een uur vooraf; leeg = geen herinnering."""
+    try:
+        return max(0, -int(float(tekst.strip().replace(",", "."))))
+    except ValueError:
+        return None
+
+
 def _run(script: str, timeout: int = 120) -> str:
     if "wsAgenda(" in script:
         script = _AGENDA_OPZOEKEN + script
@@ -208,10 +216,18 @@ class MacCalendarBackend(CalendarBackend):
             "      end try\n"
             '      if desc is "missing value" then set desc to ""\n'
             '      if loc is "missing value" then set loc to ""\n'
+            '      set al to ""\n'
+            "      try\n"
+            "        set al to (trigger interval of first display alarm of e) as text\n"
+            "      on error\n"
+            "        try\n"
+            "          set al to (trigger interval of first sound alarm of e) as text\n"
+            "        end try\n"
+            "      end try\n"
             '      set ad to "0"\n'
             '      if allday event of e then set ad to "1"\n'
             f'      set out to out & (uid of e) & "{_SEP}" & (summary of e) & "{_SEP}" & {stamp("sd")} '
-            f'& "{_SEP}" & {stamp("ed")} & "{_SEP}" & ad & "{_SEP}" & loc & "{_SEP}" & desc & "{_ROW}"\n'
+            f'& "{_SEP}" & {stamp("ed")} & "{_SEP}" & ad & "{_SEP}" & loc & "{_SEP}" & desc & "{_SEP}" & al & "{_ROW}"\n'
             "    end repeat\n"
             "  end tell\n"
             "end tell\n"
@@ -226,7 +242,7 @@ class MacCalendarBackend(CalendarBackend):
         items = []
         for row in out.split(_ROW):
             parts = row.split(_SEP)
-            if len(parts) != 7:
+            if len(parts) != 8:
                 if row.strip():
                     # A title or note containing our separator: never guess.
                     raise CalendarError("Een agenda-item kon niet gelezen worden.")
@@ -238,6 +254,7 @@ class MacCalendarBackend(CalendarBackend):
                     native_id=parts[0].strip(), title=parts[1],
                     start=begin, end=_eind_uit_agenda(begin, moment(parts[3]), hele_dag),
                     all_day=hele_dag, location=parts[5], notes=parts[6],
+                    reminder_minutes=_minuten_vooraf(parts[7]),
                 ))
             except ValueError as exc:
                 raise CalendarError(f"Een agenda-item kon niet gelezen worden: {exc}") from exc
@@ -290,10 +307,35 @@ class MacCalendarBackend(CalendarBackend):
             "    end if\n"
             f'    set summary of e to "{_esc(item.title)}"\n'
             f'    set location of e to "{_esc(item.location or "")}"\n'
+            + self._alarm_script(item.reminder_minutes) +
             f'    set description of e to "{_esc(item.notes)}"\n'
             "  end tell\n"
             "end tell"
         )
+
+    @staticmethod
+    def _alarm_script(minuten: int | None) -> str:
+        """Zet de herinnering van *e*. Gemeten op macOS 27 (7-12-2026): een
+        bestaande herinnering laat zich wel verzetten maar niet weghalen
+        (fout -10000). Weghalen is daarom een poging; lukt het niet, dan
+        blijft de oude staan."""
+        if minuten is None:
+            return ("    try\n"
+                    "      delete every display alarm of e\n"
+                    "    end try\n")
+        n = abs(int(minuten))
+        # In een try: de herinnering is bijzaak en mag het bijwerken van de
+        # dienst zelf (het kenmerk komt hierna) nooit tegenhouden.
+        return ("    try\n"
+                "      if (count of display alarms of e) > 0 then\n"
+                f"        set trigger interval of display alarm 1 of e to -{n}\n"
+                "      else if (count of sound alarms of e) > 0 then\n"
+                f"        set trigger interval of sound alarm 1 of e to -{n}\n"
+                "      else\n"
+                "        tell e to make new display alarm at end with properties "
+                f"{{trigger interval:-{n}}}\n"
+                "      end if\n"
+                "    end try\n")
 
     def delete_item(self, name: str, key: str, native_id: str) -> None:
         _run(

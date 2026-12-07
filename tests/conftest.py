@@ -32,3 +32,9 @@ def eigen_instellingenmap(monkeypatch, tmp_path_factory):
     basis = tmp_path_factory.mktemp("instellingen")
     monkeypatch.setattr(settings, "_user_config_dir", lambda: basis / "persoonlijk")
     monkeypatch.setattr(settings, "_portable_dir", lambda: basis / "naast-de-app")
+
+
+@pytest.fixture(autouse=True)
+def niet_wachten_bij_teruglezen(monkeypatch):
+    from werkrooster_sync.core import bijwerken
+    monkeypatch.setattr(bijwerken, "HERLEES", ())

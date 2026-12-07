@@ -778,3 +778,23 @@ def test_locatie_werk_volgt_het_rooster():
     assert uit.ok
     vrij = [i for i in agenda.items.values() if i.start.date() == dag(0)]
     assert [(i.title, i.location) for i in vrij] == [("Vrij", "")]
+
+
+def test_trage_agenda_wordt_opnieuw_teruggelezen(monkeypatch):
+    """iCloud geeft vlak na het schrijven nog even de oude versie terug
+    (7-12-2026): dan wachten en opnieuw lezen, niet meteen 'klopt niet'."""
+    monkeypatch.setattr(b, "HERLEES", (0, 0))
+    agenda = NepAgenda()
+    werk_bij(agenda, rooster([["DIENST 07:00-16:30"], []], concept=True))
+    echt, lezingen = agenda.read_items, []
+
+    def traag(*a):
+        nu = echt(*a)
+        lezingen.append(nu)
+        # de 2e en 3e lezing (na dag 1 en de eerste eindcontrole) lopen achter
+        return lezingen[0] if len(lezingen) in (2, 3) else nu
+
+    agenda.read_items = traag
+    _, uit = werk_bij(agenda, rooster([["DIENST 07:00-16:30"], []]))
+    assert not uit.niet_bijgewerkt and not uit.fouten
+    assert len(uit.dagen_klaar) == 2

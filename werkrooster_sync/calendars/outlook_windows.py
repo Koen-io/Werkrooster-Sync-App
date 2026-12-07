@@ -222,6 +222,8 @@ class OutlookBackend(CalendarBackend):
                     native_id=str(item.EntryID), title=str(item.Subject or ""),
                     start=item_start, end=self._naive(item.End),
                     all_day=bool(item.AllDayEvent), notes=body,
+                    reminder_minutes=(int(item.ReminderMinutesBeforeStart)
+                                      if item.ReminderSet else None),
                     location=str(item.Location or ""),
                 ))
         except CalendarError:
@@ -294,6 +296,9 @@ class OutlookBackend(CalendarBackend):
             self._set_times(appt, item, existing=True)
             appt.Subject = item.title
             appt.Location = item.location or ""
+            appt.ReminderSet = item.reminder_minutes is not None
+            if item.reminder_minutes is not None:
+                appt.ReminderMinutesBeforeStart = int(item.reminder_minutes)
             appt.Body = item.notes  # last: carries the marker
             appt.Save()
         except Exception as exc:

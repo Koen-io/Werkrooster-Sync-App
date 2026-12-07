@@ -98,6 +98,7 @@ class SettingsPanel(QWidget):
     saved = Signal()
     cancelled = Signal()
     instelhulp = Signal()
+    agenda_kiezen = Signal()
 
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
@@ -117,6 +118,14 @@ class SettingsPanel(QWidget):
         uitleg = label("Liever stap voor stap? Start de instelhulp. Hieronder kun je alles "
                        "ook zelf regelen.", "statusDim", wrap=True)
         layout.addWidget(uitleg)
+        if get_backend(self.settings.backend_id).can_inspect_calendar:
+            # Bij een los bestand (.ics) valt er geen agenda te kiezen.
+            rij = QHBoxLayout()
+            rij.setSpacing(14)
+            rij.addWidget(label(f"Agenda: {self.settings.calendar_name or 'nog niet gekozen'}"))
+            rij.addWidget(knop("Andere agenda", "secondary", self.agenda_kiezen.emit))
+            rij.addStretch()
+            layout.addLayout(rij)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_diensten_tab(), "Diensten")
@@ -129,6 +138,7 @@ class SettingsPanel(QWidget):
         self.save_error = label("", "statusError", wrap=True)
         buttons.addWidget(self.save_error, stretch=1)
         cancel = knop("Annuleren", "secondary", self.cancelled.emit)
+        cancel.setMinimumHeight(52)  # even hoog als Opslaan
         save = knop("Opslaan", "primary", self._save)
         save.setMinimumWidth(180)
         buttons.addWidget(cancel)
@@ -301,6 +311,7 @@ class SettingsPanel(QWidget):
         for shift_type in ShiftType.ordered():
             key = shift_type.value
             edit = QLineEdit(", ".join(keywords.get(key, [])))
+            edit.setCursorPosition(0)  # toon het begin van een lange lijst
             lbl = QLabel(f"●  {TYPE_LABELS[shift_type]}")
             lbl.setStyleSheet(f"color: {theme.SHIFT_COLORS[shift_type]}; font-weight: 700;")
             lbl.setFixedWidth(200)

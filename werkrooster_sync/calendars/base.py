@@ -23,7 +23,8 @@ class AgendaItem:
     all_day: bool = False
     notes: str = ""
     location: str = ""
-    #: Only used when an item is added; afterwards the reminder is the user's.
+    #: Minuten vóór het begin; None = geen herinnering. Wordt gelezen en bij
+    #: toevoegen én aanpassen gezet (bijwerken.als_item kiest welke blijft).
     reminder_minutes: int | None = None
 
 

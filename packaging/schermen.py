@@ -217,6 +217,7 @@ w._ververs_agendabalk()
 w.load_files([str(DEF)])
 foto(w, "9-controleren-bestand.png")
 from werkrooster_sync.ui.settings_dialog import SettingsPanel  # noqa: E402
+w.settings.backend_id = "apple_calendar"  # toont de rij "Agenda: …"
 w.open_settings()
 dlg = w.findChildren(SettingsPanel)[-1]
 for i in range(dlg.tabs.count()):

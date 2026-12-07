@@ -430,6 +430,10 @@ class Instelhulp(QWidget):
                       if self.s.calendar_key and k == self.s.calendar_key), -1)
             if i < 0:
                 i = self.agenda_combo.findText(self.s.calendar_name)
+            if i < 0 and len(lijst) > 1:
+                # Niet stil de eerste uit de lijst nemen: dat kan Feestdagen zijn.
+                self.agenda_combo.insertItem(0, "Kies een agenda…", None)
+                i = 0
             if i >= 0:
                 self.agenda_combo.setCurrentIndex(i)
             if not lijst:
@@ -583,6 +587,11 @@ class Instelhulp(QWidget):
             self.herinnering.addItem(tekst, m)
         i = self.herinnering.findData(self.s.reminder_for(ShiftType.OCHTEND.value))
         self.herinnering.setCurrentIndex(max(0, i))
+        # Alleen wegschrijven als hier echt iets gekozen is; anders blijven
+        # de herinneringen per dienstsoort uit Instellingen staan.
+        self._herinnering_gekozen = False
+        self.herinnering.currentIndexChanged.connect(
+            lambda: setattr(self, "_herinnering_gekozen", True))
         self.herinnering.currentIndexChanged.connect(self._ververs_voorkeuren)
         r.addWidget(self.herinnering)
         links.addWidget(vak)
@@ -600,6 +609,8 @@ class Instelhulp(QWidget):
         s.info_in_title = self.taak_sw.isChecked()
         s.rules["mark_concept"] = self.concept_sw.isChecked()
         minuten_ = self.herinnering.currentData()
+        if not self._herinnering_gekozen:
+            return
         for sleutel in [d["id"] for d in s.dienstsoorten] + [ShiftType.DIENST.value]:
             oud = s.reminders.get(sleutel) or {}
             s.reminders[sleutel] = {"enabled": minuten_ is not None,

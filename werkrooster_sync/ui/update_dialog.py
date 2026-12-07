@@ -44,7 +44,7 @@ class UpToDateDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Up-to-date")
         self.setModal(True)
-        self.setFixedWidth(420)
+        self.setFixedWidth(440)
         self.setStyleSheet(
             theme.QSS
             + f"""
