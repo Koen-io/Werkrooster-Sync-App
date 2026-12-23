@@ -52,7 +52,7 @@ def test_ongedaan_maken_vanuit_instellingen(app, venster):  # noqa: F811
     wacht(app, w)
     assert agenda.items
     w.open_settings()
-    w._extra.undo_btn.click()
+    w._extra.ongedaan.emit()  # de knop zelf staat uit als dit systeem geen agenda-app kent
     assert w._extra is None and w._bezig and w._schrijft
     wacht(app, w)
     assert not agenda.items and "teruggezet" in w.klaar_titel.text()
@@ -192,6 +192,9 @@ def test_gemaakte_keuze_is_terug_te_draaien(app, venster):  # noqa: F811
 
 
 def test_past_op_een_klein_laptopscherm(app, venster):  # noqa: F811
+    from werkrooster_sync.ui import theme
+
+    theme.laad_lettertype()  # zoals de echte app; anders meet je een ander lettertype
     w, _ = venster
     w.show()
     w.resize(900, 500)
@@ -206,7 +209,9 @@ def test_past_op_een_klein_laptopscherm(app, venster):  # noqa: F811
         maak()
         wacht(app, w)
         assert (w.width(), w.height()) == (900, 500)
-        assert not w._extra_vak.horizontalScrollBar().maximum()
+        vak = w._extra_vak
+        assert not vak.horizontalScrollBar().maximum(), (
+            maak.__name__, vak.widget().minimumSizeHint())
 
 
 def test_logboek_houdt_bestandsnaam_en_verbergt_accountnaam():

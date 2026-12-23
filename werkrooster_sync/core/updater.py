@@ -255,7 +255,7 @@ VERPLAATS_UITLEG = (
 def op_tijdelijke_plek() -> bool:
     """macOS start een net gedownloade app vanaf een verborgen kopie waarin
     niets te schrijven valt ("App Translocation")."""
-    return sys.platform == "darwin" and "/AppTranslocation/" in str(Path(sys.executable).resolve())
+    return sys.platform == "darwin" and "/AppTranslocation/" in Path(sys.executable).resolve().as_posix()
 
 
 def install_and_restart(update: UpdateInfo, downloaded: Path) -> None:
