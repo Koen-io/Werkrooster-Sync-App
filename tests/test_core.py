@@ -8,7 +8,7 @@ import pytest
 
 from werkrooster_sync.calendars.ics_export import IcsExportBackend
 from werkrooster_sync.core.classifier import apply_classification, classify
-from werkrooster_sync.core.ics_parser import IcsParseError, parse_ics
+from tests.ics_lezen import IcsParseError, parse_ics
 from werkrooster_sync.core.models import Shift, ShiftType
 from werkrooster_sync.core.settings import Settings
 

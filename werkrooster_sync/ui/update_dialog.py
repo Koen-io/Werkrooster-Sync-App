@@ -12,7 +12,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..core.updater import UpdateError, UpdateInfo, download, install_and_restart
+from ..core.updater import (
+    VERPLAATS_UITLEG,
+    UpdateError,
+    UpdateInfo,
+    download,
+    install_and_restart,
+    op_tijdelijke_plek,
+)
 from ..resources import asset_path
 from . import theme
 
@@ -222,6 +229,9 @@ class UpdateDialog(QDialog):
         super().reject()
 
     def _start_download(self) -> None:
+        if op_tijdelijke_plek():
+            self._on_failed(VERPLAATS_UITLEG)
+            return
         self.install_btn.setEnabled(False)
         self.later_btn.setEnabled(False)
         self.progress.setVisible(True)

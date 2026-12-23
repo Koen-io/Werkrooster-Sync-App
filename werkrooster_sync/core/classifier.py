@@ -57,6 +57,9 @@ _CONCEPT_RE = re.compile(r"^\s*\[c\d+\]", re.IGNORECASE)
 WERKLOCATIE = "Werk"
 _WERK = {ShiftType.OCHTEND, ShiftType.LAAT, ShiftType.NACHT, ShiftType.DIENST}
 SLAAPDAG = "Slaapdag"
+#: Een herinnering bij een hele-dag-item telt vanaf middernacht. Korter dan dit
+#: (minuten) zou hij laat op de avond ervoor afgaan; dan komt er geen.
+HELE_DAG_VANAF = 240
 
 
 def extract_summary_times(shift: Shift, settings: Settings) -> None:
@@ -242,6 +245,10 @@ def apply_classification(shifts: list[Shift], settings: Settings) -> list[Shift]
                     if times not in shift.description:
                         shift.description = f"{times}\n{shift.description}".strip()
                 shift.all_day = True
+            # Een hele-dag-item begint om middernacht: "1 uur ervoor" zou de
+            # avond ervoor om 23:00 afgaan. Alleen een ruime herinnering blijft.
+            if shift.all_day and (shift.reminder_minutes or 0) < HELE_DAG_VANAF:
+                shift.reminder_minutes = None
 
         # The sync-ID is derived from the roster event itself (not from the
         # display name), so a re-import recognises the item even after the
@@ -330,6 +337,8 @@ def _synthesize_vrij_for_rust_days(shifts: list[Shift], settings: Settings) -> N
         if settings.rules.get("mark_concept", True) and vrij.is_concept:
             vrij.display_name += " (concept)"
         vrij.reminder_minutes = settings.reminder_for(ShiftType.VRIJ)
+        if (vrij.reminder_minutes or 0) < HELE_DAG_VANAF:
+            vrij.reminder_minutes = None
         # Same deterministic ID basis as an explicit Vrij day ("vrij" + date),
         # so re-imports and PDF/ICS cross-imports dedupe cleanly.
         vrij.sync_id = make_sync_id("", "vrij", start, end)

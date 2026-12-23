@@ -108,12 +108,5 @@ else:
                     "Werkrooster Sync gebruikt de Agenda-app om je rooster "
                     "in je agenda te zetten."
                 ),
-                "CFBundleDocumentTypes": [
-                    {
-                        "CFBundleTypeName": "iCalendar bestand",
-                        "CFBundleTypeExtensions": ["ics"],
-                        "CFBundleTypeRole": "Viewer",
-                    }
-                ],
             },
         )

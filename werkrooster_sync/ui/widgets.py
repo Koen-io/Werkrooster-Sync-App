@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -85,6 +86,16 @@ def kaart(naam: str = "card") -> tuple[QFrame, QVBoxLayout]:
     lay.setContentsMargins(22, 18, 22, 18)
     lay.setSpacing(8)
     return f, lay
+
+
+def schuifvak(w: QWidget) -> QScrollArea:
+    """Laat een pagina schuiven als het venster te klein is."""
+    sa = QScrollArea()
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QFrame.Shape.NoFrame)
+    sa.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    sa.setWidget(w)
+    return sa
 
 
 def leeg_layout(layout) -> None:
@@ -198,7 +209,10 @@ class Vinkrondje(QWidget):
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)
-        if self.soort == "vink":
+        if self.soort == "info":  # bezig: drie stippen
+            for x in (.3, .5, .7):
+                p.drawPoint(QPointF(w * x, w * .5))
+        elif self.soort == "vink":
             p.drawPolyline([QPointF(w * .32, w * .52), QPointF(w * .45, w * .65),
                             QPointF(w * .69, w * .38)])
         else:  # uitroepteken
@@ -264,10 +278,10 @@ class DropZone(QFrame):
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.setSpacing(10)
-        layout.setContentsMargins(40, 40, 40, 40)
+        layout.setContentsMargins(24, 16, 24, 16)
 
-        icoon = Icoon("upload", 64)
-        layout.addWidget(icoon, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.icoon = Icoon("upload", 64)
+        layout.addWidget(self.icoon, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addSpacing(8)
         titel = label("Sleep je rooster hierheen", "pageTitle")
         titel.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -276,6 +290,7 @@ class DropZone(QFrame):
                     "en je definitieve rooster mogen er tegelijk in.", "lead", wrap=True)
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub.setFixedWidth(640)
+        sub.setMinimumHeight(sub.heightForWidth(640))
         layout.addWidget(sub, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addSpacing(10)
         self.kies_btn = knop("Kies pdf-bestand", "primary", self.kies)
@@ -396,6 +411,7 @@ class StepBar(QWidget):
 
     def zet(self, stap: int) -> None:
         self.stap = stap
+        self.setAccessibleName(f"Stap {stap + 1} van 3: {self.NAMEN[stap]}")
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt API)
@@ -463,14 +479,14 @@ class Tegel(QFrame):
         lay.addStretch()
 
 
-class KeuzeKaart(QFrame):
+class KeuzeKaart(QPushButton):
     """Aanklikbare kaart met stip of pictogram, titel en uitleg."""
-
-    clicked = Signal()
 
     def __init__(self, titel: str, uitleg: str, stip: str | None = None,
                  icoon: str = "", parent=None):
         super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.setCheckable(bool(icoon))  # een voorlezer zegt dan of hij gekozen is
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         # Ook met Tab en Enter/spatie te kiezen, en voorleesbaar.
         # TabFocus: een muisklik geeft geen focusrand, de Tab-toets wel.
@@ -512,23 +528,28 @@ class KeuzeKaart(QFrame):
         self.setStyleSheet(
             f"KeuzeKaart {{ background: {theme.SELECTED if self._gekozen else theme.CARD};"
             f" border: {2 if self._gekozen else 1}px solid "
-            f"{theme.ACCENT if self._gekozen else theme.BORDER}; border-radius: 18px; }}"
+            f"{theme.ACCENT if self._gekozen else theme.BORDER}; border-radius: 18px;"
+            " padding: 0; }"
             f"KeuzeKaart:hover {{ border-color: {theme.ACCENT}; }}"
             f"KeuzeKaart:focus {{ border-color: {theme.TEXT}; }}")
 
     def zet_gekozen(self, aan: bool) -> None:
         self._gekozen = aan
+        self.setChecked(aan)
         if hasattr(self, "badge"):
             self.badge.setVisible(aan)
         self._stijl()
 
-    def mouseReleaseEvent(self, event):  # noqa: N802 (Qt API)
-        if self.isEnabled() and self.rect().contains(event.position().toPoint()):
-            self.clicked.emit()
+    # Een gewone knop meet alleen zijn tekst; hier telt de inhoud.
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        return self.layout().totalSizeHint()
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        return self.layout().totalMinimumSize()
 
     def keyPressEvent(self, event):  # noqa: N802 (Qt API)
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if not event.isAutoRepeat():  # toets ingehouden: één keer kiezen
-                self.clicked.emit()
+                self.click()
         else:
             super().keyPressEvent(event)

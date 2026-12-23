@@ -11,6 +11,7 @@ import logging
 import re
 import sys
 import threading
+import traceback
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -55,6 +56,18 @@ def setup(on_crash=None) -> None:
     )
 
 
+def zonder_inhoud(exc: BaseException | None) -> str:
+    """Soort fout en plek in de code, zonder de foutmelding zelf: die van de
+    pdf-lezer kan stukken van het rooster bevatten."""
+    delen = []
+    while exc is not None:
+        plek = " < ".join(f"{Path(f.filename).name}:{f.lineno}"
+                          for f in reversed(traceback.extract_tb(exc.__traceback__)))
+        delen.append(f"{type(exc).__name__} ({plek})")
+        exc = exc.__cause__ or exc.__context__
+    return "; door ".join(delen)
+
+
 def tail(lines: int = 120) -> str:
     """The last *lines* lines of the log, for sending along with feedback.
     The user's home directory is replaced by "~" so the account name on the
@@ -70,9 +83,13 @@ def schoon(regel: str) -> str:
     """Haal uit een logregel wat iets over de persoon kan zeggen: de thuismap
     (ook als C:\\Users\\NAAM~1 of met schuine strepen) en tekst tussen
     aanhalingstekens (agendanamen en titels in foutmeldingen van de agenda)."""
+    # Van een programmaregel ("File ...bijwerken.py, line 12") blijft de naam staan.
+    regel = re.sub(r'File "(?:[^"]*[\\/])?([^"\\/]+\.py)"', r"File \1", regel)
     regel = regel.replace(str(Path.home()), "~")
-    regel = re.sub(r"(?i)[a-z]:[\\/]+(users|documents and settings)[\\/]+[^\\/\s]+", "~", regel)
-    regel = re.sub(r"[\\/]+(Users|home)[\\/]+[^\\/\s]+", "~", regel)
+    # Een accountnaam kan spaties hebben: weg tot de volgende schuine streep.
+    naam = r"[^\\/\"\n]+"
+    regel = re.sub(rf"(?i)[a-z]:[\\/]+(users|documents and settings)[\\/]+{naam}", "~", regel)
+    regel = re.sub(rf"[\\/]+(Users|home)[\\/]+{naam}", "~", regel)
     regel = re.sub(r'"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’', '"…"', regel)
     regel = re.sub(r"(?<!\w)'[^'\n]*'(?!\w)", '"…"', regel)
     return regel[:500]

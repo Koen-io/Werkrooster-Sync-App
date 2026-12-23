@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from ..calendars.base import CalendarError
 from ..calendars.registry import get_backend
+from ..core.classifier import HELE_DAG_VANAF
 from ..core.models import ShiftType
 from ..core.settings import Settings
 from . import theme
@@ -43,6 +44,24 @@ REMINDER_PRESETS: list[tuple[str, int]] = [
     ("12 uur ervoor", 720),
     ("1 dag ervoor", 1440),
 ]
+#: Een hele-dag-item begint om middernacht; "1 uur ervoor" zou 23:00 zijn.
+HELE_DAG_PRESETS: list[tuple[str, int]] = [
+    ("De avond ervoor, 20:00", 240),
+    ("De dag ervoor, 12:00", 720),
+]
+
+
+def vul_herinneringen(combo: QComboBox, minuten: int, hele_dag: bool = False) -> None:
+    """Zet de keuzes in de lijst en kies *minuten*. Een eigen waarde die niet
+    in de lijst staat (45 minuten) komt erbij, anders zou opslaan hem wissen."""
+    combo.clear()
+    presets = list(HELE_DAG_PRESETS if hele_dag else REMINDER_PRESETS)
+    if minuten not in [m for _t, m in presets] and (not hele_dag or minuten >= HELE_DAG_VANAF):
+        presets.append((f"{minuten} minuten ervoor", minuten))
+    for tekst, m in presets:
+        combo.addItem(tekst, m)
+    combo.setCurrentIndex(max(0, combo.findData(minuten)))
+
 
 TYPE_LABELS = {
     ShiftType.VRIJ: "Vrij",
@@ -87,9 +106,8 @@ class _Worker(QThread):
         except Exception as exc:  # pragma: no cover - defensive
             log.exception("Onverwachte fout in achtergrondtaak")
             self.failed.emit(
-                f"Er ging iets onverwachts mis ({type(exc).__name__}: {exc}). "
-                "De fout staat in het logboek."
-            )
+                "Er ging iets onverwachts mis. Probeer het nog eens. Blijft het misgaan? "
+                "Klik dan op Feedback en stuur het logboek mee.")
 
 
 class SettingsPanel(QWidget):
@@ -99,42 +117,41 @@ class SettingsPanel(QWidget):
     cancelled = Signal()
     instelhulp = Signal()
     agenda_kiezen = Signal()
+    ongedaan = Signal()
 
-    def __init__(self, settings: Settings, parent=None):
+    def __init__(self, settings: Settings, parent=None, begintijden: list[int] | None = None):
         super().__init__(parent)
         self.settings = Settings.from_dict(settings.to_dict())
+        #: Begintijden uit het gekozen rooster, als voorbeeld bij Diensten.
+        self._begintijden = begintijden
+        self.gesloten = False
         self._worker: _Worker | None = None
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(56, 32, 56, 32)
-        layout.setSpacing(16)
+        layout.setContentsMargins(40, 24, 40, 24)
+        layout.setSpacing(12)
 
         kop = QHBoxLayout()
         kop.addWidget(label("Instellingen", "appTitle"))
+        kop.addSpacing(20)
+        if get_backend(self.settings.backend_id).can_inspect_calendar:
+            # Bij een los bestand (.ics) valt er geen agenda te kiezen.
+            kop.addWidget(label(f"Agenda: {self.settings.calendar_name or 'nog niet gekozen'}"))
+            kop.addWidget(knop("Andere agenda", "secondary", self.agenda_kiezen.emit))
         kop.addStretch()
         self.wizard_btn = knop("Instelhulp starten", "secondary", self.instelhulp.emit)
         kop.addWidget(self.wizard_btn)
         layout.addLayout(kop)
-        uitleg = label("Liever stap voor stap? Start de instelhulp. Hieronder kun je alles "
-                       "ook zelf regelen.", "statusDim", wrap=True)
-        layout.addWidget(uitleg)
-        if get_backend(self.settings.backend_id).can_inspect_calendar:
-            # Bij een los bestand (.ics) valt er geen agenda te kiezen.
-            rij = QHBoxLayout()
-            rij.setSpacing(14)
-            rij.addWidget(label(f"Agenda: {self.settings.calendar_name or 'nog niet gekozen'}"))
-            rij.addWidget(knop("Andere agenda", "secondary", self.agenda_kiezen.emit))
-            rij.addStretch()
-            layout.addLayout(rij)
-
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_diensten_tab(), "Diensten")
-        self.tabs.addTab(self._scroll(self._build_naming_tab()), "Namen && herinneringen")
-        self.tabs.addTab(self._scroll(self._build_rules_tab()), "Herkenning")
-        self.tabs.addTab(self._build_maintenance_tab(), "Onderhoud")
+        self._bouw_tabs()
         layout.addWidget(self.tabs, stretch=1)
 
         buttons = QHBoxLayout()
+        self.standaard_btn = knop("Standaardinstellingen", "secondary", self._naar_standaard)
+        self.standaard_btn.setMinimumHeight(52)
+        self.standaard_btn.setToolTip("Zet alle instellingen terug naar hoe ze in het begin waren")
+        buttons.addWidget(self.standaard_btn)
+        buttons.addSpacing(12)
         self.save_error = label("", "statusError", wrap=True)
         buttons.addWidget(self.save_error, stretch=1)
         cancel = knop("Annuleren", "secondary", self.cancelled.emit)
@@ -144,6 +161,46 @@ class SettingsPanel(QWidget):
         buttons.addWidget(cancel)
         buttons.addWidget(save)
         layout.addLayout(buttons)
+
+    def _bouw_tabs(self) -> None:
+        """(Her)bouw alle tabbladen uit self.settings."""
+        nu = max(0, self.tabs.currentIndex())
+        while self.tabs.count():
+            oud = self.tabs.widget(0)
+            self.tabs.removeTab(0)
+            oud.deleteLater()
+        self.name_edits = {}
+        self.reminder_checks = {}
+        self.tabs.addTab(self._scroll(self._build_diensten_tab()), "Diensten")
+        self.tabs.addTab(self._scroll(self._build_naming_tab()), "Namen && herinneringen")
+        self.tabs.addTab(self._scroll(self._build_rules_tab()), "Herkenning")
+        self.tabs.addTab(self._scroll(self._build_maintenance_tab()), "Onderhoud")
+        self.tabs.setCurrentIndex(nu)
+
+    def _bevestig_standaard(self) -> bool:
+        """Toon de vraag; apart zodat een test hem kan beantwoorden."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Standaardinstellingen")
+        box.setText(
+            "Alle tijden, namen, herinneringen en woorden gaan terug naar hoe ze in het "
+            "begin waren. Ook dienstsoorten die je zelf hebt toegevoegd en codes die je de "
+            "app hebt geleerd gaan weg.\n\nJe gekozen agenda blijft staan. Er verandert pas "
+            "echt iets als je daarna op Opslaan klikt.")
+        ja = box.addButton("Zet terug", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Nee", QMessageBox.ButtonRole.RejectRole)
+        box.setStyleSheet(theme.QSS)
+        box.exec()
+        return box.clickedButton() is ja
+
+    def _naar_standaard(self) -> None:
+        if not self._bevestig_standaard():
+            return
+        self.settings = self.settings.standaard()
+        self._bouw_tabs()
+        self.save_error.setText("Dit zijn de standaardinstellingen. Klik op Opslaan om ze "
+                                "te gebruiken.")
+        herpolish(self.save_error, "statusOk")
 
     @staticmethod
     def _scroll(w: QWidget) -> QScrollArea:
@@ -159,23 +216,23 @@ class SettingsPanel(QWidget):
 
     # ------------------------------------------------------------------
     def _build_diensten_tab(self) -> QWidget:
-        from .wizard import DienstsoortenEditor, Tijdbalk
+        from .wizard import VOORBEELDTIJDEN, DienstsoortenEditor, Tijdbalk
 
         w = QWidget()
         outer = QVBoxLayout(w)
         outer.setContentsMargins(22, 22, 22, 22)
         outer.setSpacing(14)
         outer.addWidget(label(
-            "Elke dienst krijgt een naam op basis van de begintijd. De tijdvakken mogen "
-            "niet overlappen. Een dienst die in geen enkel vak begint, heet “Dienst”.",
+            "Elke dienst krijgt een naam op basis van de tijd waarop hij begint. Vul per "
+            "soort in vanaf welke begintijd die naam geldt; hij loopt door tot de volgende.",
             "statusDim", wrap=True))
         self.tijdbalk = Tijdbalk(self.settings)
         outer.addWidget(self.tijdbalk)
-        self.soorten_editor = DienstsoortenEditor(self.settings)
+        self.soorten_editor = DienstsoortenEditor(self.settings, self._begintijden or VOORBEELDTIJDEN)
         self.soorten_editor.gewijzigd.connect(self.tijdbalk.update)
         self.soorten_editor.gewijzigd.connect(self._vul_namen)
-        sa = self._scroll(self.soorten_editor)
-        outer.addWidget(sa, stretch=1)
+        outer.addWidget(self.soorten_editor)
+        outer.addStretch()
         return w
 
     # ------------------------------------------------------------------
@@ -272,14 +329,20 @@ class SettingsPanel(QWidget):
 
             cfg = self.settings.reminders.get(key) or {}
             check = ToggleSwitch()
-            check.setChecked(bool(cfg.get("enabled")))
+            minuten = int(cfg.get("minutes", 0))
+            hele_dag = weergave.currentData() == "all_day"
+            check.setChecked(bool(cfg.get("enabled"))
+                             and not (hele_dag and minuten < HELE_DAG_VANAF))
+            check.setAccessibleName(f"Herinnering bij {titel}")
+            weergave.setAccessibleName(f"Weergave van {titel}")
             combo = QComboBox()
-            combo.setFixedWidth(190)
-            for tekst, m in REMINDER_PRESETS:
-                combo.addItem(tekst, m)
-            combo.setCurrentIndex(max(0, combo.findData(int(cfg.get("minutes", 0)))))
+            combo.setFixedWidth(210)
+            combo.setAccessibleName(f"Tijdstip van de herinnering bij {titel}")
+            vul_herinneringen(combo, minuten, hele_dag)
             combo.setEnabled(check.isChecked())
             check.toggled.connect(combo.setEnabled)
+            weergave.currentIndexChanged.connect(
+                lambda _i, w=weergave, c=check, k=combo: self._andere_weergave(w, c, k))
 
             self.naam_grid.addWidget(soort, row, 0)
             self.naam_grid.addWidget(naam, row, 1)
@@ -289,6 +352,17 @@ class SettingsPanel(QWidget):
             self.display_combos[key] = weergave
             self.reminder_checks[key] = check
             self.reminder_combos[key] = combo
+
+    @staticmethod
+    def _andere_weergave(weergave: QComboBox, check: ToggleSwitch, combo: QComboBox) -> None:
+        """Bij "Hele dag" horen andere herinneringen dan bij een blok."""
+        hele_dag = weergave.currentData() == "all_day"
+        minuten = combo.currentData() or 0
+        if hele_dag and minuten < HELE_DAG_VANAF:
+            check.setChecked(False)
+        elif not hele_dag and not check.isChecked():
+            minuten = 60
+        vul_herinneringen(combo, minuten, hele_dag)
 
     # ------------------------------------------------------------------
     def _build_rules_tab(self) -> QWidget:
@@ -317,6 +391,16 @@ class SettingsPanel(QWidget):
             lbl.setFixedWidth(200)
             form.addRow(lbl, edit)
             self.keyword_edits[key] = edit
+        for d in self.settings.dienstsoorten:  # eigen soorten: codes die je de app leerde
+            if d["id"] in self.keyword_edits:
+                continue
+            edit = QLineEdit(", ".join(keywords.get(d["id"], [])))
+            lbl = QLabel(f"●  {self.settings.names.get(d['id']) or 'Dienstsoort'}")
+            lbl.setStyleSheet(f"color: {theme.kleur_voor(self.settings, d['id'])}; "
+                              "font-weight: 700;")
+            lbl.setFixedWidth(200)
+            form.addRow(lbl, edit)
+            self.keyword_edits[d["id"]] = edit
         outer.addLayout(form)
 
         self.empty_day_check = ToggleSwitch("Lege dagen en dagen met alleen [Rust] als Vrij zien")
@@ -372,7 +456,7 @@ class SettingsPanel(QWidget):
             "inlas. Alleen items van de app worden teruggezet; items die je sindsdien zelf "
             "hebt veranderd en je eigen afspraken blijven staan.", "statusDim", wrap=True))
         rij = QHBoxLayout()
-        self.undo_btn = knop("Laatste bijwerking ongedaan maken", "", self._ongedaan)
+        self.undo_btn = knop("Laatste bijwerking ongedaan maken", "", self.ongedaan.emit)
         rij.addWidget(self.undo_btn)
         rij.addStretch()
         outer.addLayout(rij)
@@ -402,44 +486,6 @@ class SettingsPanel(QWidget):
         outer.addStretch()
         return w
 
-    def _ongedaan(self) -> None:
-        from ..core.bijwerken import Beheer, maak_ongedaan
-
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Ongedaan maken")
-        box.setText("De app zet je agenda terug zoals hij was vóór de laatste bijwerking. "
-                    "Items die je sindsdien zelf hebt veranderd blijven staan.\n\nDoorgaan?")
-        ja = box.addButton("Ja, maak ongedaan", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("Nee", QMessageBox.ButtonRole.RejectRole)
-        box.setStyleSheet(theme.QSS)
-        box.exec()
-        if box.clickedButton() is not ja:
-            return
-        backend = self._selected_backend()
-        self.undo_btn.setEnabled(False)
-        self.undo_result.setText("Bezig met terugzetten…")
-        herpolish(self.undo_result, "statusDim")
-        self._worker = _Worker(lambda: maak_ongedaan(backend, Beheer.laad()), self)
-
-        def klaar(uit) -> None:
-            tekst = f"{uit.hersteld} item(s) teruggezet."
-            if uit.blijft_staan:
-                tekst += f" {len(uit.blijft_staan)} item(s) heb je zelf veranderd; die blijven staan."
-            if uit.fouten:
-                tekst += " " + " ".join(uit.fouten)
-            self.undo_result.setText(tekst)
-            herpolish(self.undo_result, "statusError" if uit.fouten else "statusOk")
-
-        def mislukt(melding: str) -> None:
-            self.undo_btn.setEnabled(True)
-            self.undo_result.setText(melding)
-            herpolish(self.undo_result, "statusError")
-
-        self._worker.done.connect(klaar)
-        self._worker.failed.connect(mislukt)
-        self._worker.start()
-
     def _check_updates(self):
         from ..core.updater import check_for_update, current_version
 
@@ -449,6 +495,8 @@ class SettingsPanel(QWidget):
         self._worker = _Worker(check_for_update, self)
 
         def on_done(update):
+            if self.gesloten:
+                return
             self.update_btn.setEnabled(True)
             if update is None:
                 self.update_result.setText(f"Je hebt de nieuwste versie (v{current_version()}).")
@@ -477,8 +525,10 @@ class SettingsPanel(QWidget):
         if not self.soorten_editor.controleer():
             self.tabs.setCurrentIndex(0)
             self.save_error.setText("Kijk even bij Diensten: daar klopt nog iets niet.")
+            herpolish(self.save_error, "statusError")
             return
         s = self.settings
+        bekend = {t.value for t in ShiftType} | {d["id"] for d in s.dienstsoorten}
         self._namen_naar_instellingen()
         s.info_in_title = self.info_title_check.isChecked()
         s.include_vrij = self.include_vrij_check.isChecked()
@@ -490,6 +540,8 @@ class SettingsPanel(QWidget):
         s.rules["na_nachtdienst"] = self.na_nacht_combo.currentData()
         s.rules.setdefault("keywords", {})
         for key, edit in self.keyword_edits.items():
+            if key not in bekend:
+                continue  # net weggehaald bij Diensten
             s.rules["keywords"][key] = [
                 part.strip() for part in edit.text().split(",") if part.strip()
             ]

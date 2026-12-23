@@ -65,7 +65,7 @@ def _post(payload: dict) -> dict:
         return resp.json()
     except Exception as exc:
         raise FeedbackError(
-            f"Versturen mislukt — controleer je internetverbinding. ({exc})"
+            "Versturen is niet gelukt. Controleer je internetverbinding."
         ) from exc
 
 
@@ -85,5 +85,5 @@ def _post_urllib(payload: dict) -> dict:
             return json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
         raise FeedbackError(
-            f"Versturen mislukt — controleer je internetverbinding. ({exc})"
+            "Versturen is niet gelukt. Controleer je internetverbinding."
         ) from exc

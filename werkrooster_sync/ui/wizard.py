@@ -7,6 +7,7 @@ ingebouwd voorbeeld. Er wordt pas iets opgeslagen bij "Klaar, opslaan";
 from __future__ import annotations
 
 import copy
+import html
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -38,10 +39,17 @@ from .widgets import (
     knop,
     label,
     leeg_layout,
+    schuifvak,
 )
 
 #: Kleuren voor nieuwe dienstsoorten, op volgorde.
 STANDAARD = {t.value for t in ShiftType}  # ochtend, laat, nacht: blijven altijd staan
+#: Begintijden (minuten) die als voorbeeld dienen zolang er geen rooster is.
+VOORBEELDTIJDEN = [390, 420, 870, 900, 1350, 1380]
+#: Zo vroeg begint een gewone vroege, late en nachtdienst al. Valt dit tijdstip
+#: bij een andere standaardsoort, dan is waarschijnlijk de gewone begintijd (of
+#: de hele diensttijd) ingevuld in plaats van de vroegste.
+VROEGSTE = {"ochtend": 360, "laat": 840, "nacht": 1320}
 NIEUWE_KLEUREN = ["#5AC8FA", "#FF6B9A", "#C8E05A", "#E0A2FF", "#30C8C9"]
 
 #: Tekst op de kaarten van stap 1, per koppeling.
@@ -76,6 +84,10 @@ def ingebouwd_voorbeeld() -> list[Shift]:
 def ingedeeld(ruw: list[Shift], s: Settings) -> list[Shift]:
     """Een kopie van de diensten, ingedeeld met deze instellingen."""
     return apply_classification(copy.deepcopy(ruw), s)
+
+
+AGENDA_TIP = ("Tip: een aparte agenda voor je rooster, bijvoorbeeld “Werkrooster”, houdt je "
+              "diensten en je eigen afspraken uit elkaar. Die maak je in je agenda-app.")
 
 
 # ----------------------------------------------------------------------
@@ -135,14 +147,18 @@ class Tijdbalk(QWidget):
 
 
 class DienstsoortenEditor(QWidget):
-    """De lijst dienstsoorten: naam, begintijd van-tot, kleur. Werkt direct op
-    de meegegeven instellingen (een kopie); ``gewijzigd`` bij elke verandering."""
+    """De lijst dienstsoorten: naam, "begint vanaf", kleur. Een soort loopt door
+    tot de volgende begint, dus gaten en overlap kunnen niet ontstaan. Werkt
+    direct op de meegegeven instellingen (een kopie); ``gewijzigd`` bij elke
+    verandering. Met *voorbeelden* (begintijden in minuten) staat eronder hoe
+    die diensten nu gaan heten."""
 
     gewijzigd = Signal()
 
-    def __init__(self, s: Settings, parent=None):
+    def __init__(self, s: Settings, voorbeelden: list[int] | None = None, parent=None):
         super().__init__(parent)
         self.s = s
+        self._voorbeelden = sorted(set(voorbeelden or []))[:8]
         self._lay = QVBoxLayout(self)
         self._lay.setContentsMargins(0, 0, 0, 0)
         self._lay.setSpacing(12)
@@ -152,14 +168,61 @@ class DienstsoortenEditor(QWidget):
         self.toevoegen_btn = knop("+ Nog een dienstsoort, bijvoorbeeld Dagdienst", "dashed",
                                   self._voeg_toe)
         self._lay.addWidget(self.toevoegen_btn)
+        self.voorbeeld_lbl = label("", "", wrap=True)
+        self.voorbeeld_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.voorbeeld_lbl.setStyleSheet("font-size: 15px;")
+        self.voorbeeld_lbl.setVisible(bool(self._voorbeelden))
+        self._lay.addWidget(self.voorbeeld_lbl)
+        self.let_op = label("", "", wrap=True)
+        self.let_op.setStyleSheet(f"color: {theme.WARN}; font-size: 15px;")
+        self._lay.addWidget(self.let_op)
         self.fout = label("", "statusError", wrap=True)
         self.fout.setVisible(False)
         self._lay.addWidget(self.fout)
+        self.gewijzigd.connect(self._ververs_uitleg)
+        if controleer_dienstsoorten(s.dienstsoorten, s.names):
+            self._sluit_aan()  # oude overlap: met één tijd per soort niet zelf te herstellen
         self._bouw()
+        self._ververs_uitleg()
+
+    def _naam_om(self, minuut: int) -> tuple[str, str]:
+        sid = self.s.dienstsoort_voor(minuut)
+        sleutel = sid or ShiftType.DIENST.value
+        return self.s.name_for(sleutel), theme.kleur_voor(self.s, sleutel)
+
+    def _ververs_uitleg(self) -> None:
+        delen = []
+        for m in self._voorbeelden:
+            naam, kleur = self._naam_om(m)
+            delen.append(f"{m // 60:02d}:{m % 60:02d}&nbsp;<b style='color:{kleur}'>"
+                         f"{html.escape(naam)}</b>")
+        self.voorbeeld_lbl.setText("Een dienst die zo laat begint, heet: "
+                                   + " &nbsp;·&nbsp; ".join(delen))
+        meldingen = self.waarschuwingen()
+        self.let_op.setText("\n".join(meldingen))
+        self.let_op.setVisible(bool(meldingen))
+
+    def waarschuwingen(self) -> list[str]:
+        """Tijden die waarschijnlijk verkeerd begrepen zijn. Houdt niets tegen."""
+        uit = []
+        for sid, m in VROEGSTE.items():
+            valt_in = self.s.dienstsoort_voor(m)
+            if valt_in != sid and (valt_in is None or valt_in in VROEGSTE):
+                uit.append(
+                    f"Let op: een dienst die om {m // 60:02d}:{m % 60:02d} begint, heet nu "
+                    f"“{self._naam_om(m)[0]}” en niet “{self.s.name_for(sid)}”. Klopt dat "
+                    "niet? Vul dan de vroegste begintijd in.")
+        gat = next((m for m in range(0, 1440, 5) if self.s.dienstsoort_voor(m) is None), None)
+        if gat is not None and all(minuten(d.get("van", "")) is not None
+                                   for d in self.s.dienstsoorten):
+            uit.append(f"Een dienst die om {gat // 60:02d}:{gat % 60:02d} begint, valt nu in geen "
+                       f"enkele soort en heet “{self.s.name_for(ShiftType.DIENST)}”.")
+        return uit
 
     def _bouw(self) -> None:
         leeg_layout(self._rijen)
         self.naam_edits: dict[str, QLineEdit] = {}
+        self.tijd_edits: dict[str, QLineEdit] = {}
         for d in self.s.dienstsoorten:
             sid = d["id"]
             rij = QFrame()
@@ -175,17 +238,17 @@ class DienstsoortenEditor(QWidget):
             naam.textChanged.connect(lambda t, sid=sid: self._zet_naam(sid, t))
             self.naam_edits[sid] = naam
             lay.addWidget(naam, stretch=2)
-            lay.addWidget(label("begint tussen", "statusDim"))
-            for veld in ("van", "tot"):
-                e = QLineEdit(d.get(veld, ""))
-                e.setInputMask("99:99")
-                e.setFixedWidth(82)
-                e.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                e.setStyleSheet("font-size: 17px; font-weight: 600;")
-                e.textChanged.connect(lambda t, d=d, veld=veld: self._zet_tijd(d, veld, t))
-                lay.addWidget(e)
-                if veld == "van":
-                    lay.addWidget(label("en", "statusDim"))
+            naam.setAccessibleName("Naam van de dienstsoort")
+            lay.addWidget(label("begint vanaf", "statusDim"))
+            e = QLineEdit(d.get("van", ""))
+            e.setInputMask("99:99")
+            e.setFixedWidth(82)
+            e.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            e.setStyleSheet("font-size: 17px; font-weight: 600;")
+            e.setAccessibleName(f"{self.s.names.get(sid) or 'Dienstsoort'} begint vanaf")
+            e.textChanged.connect(lambda t, d=d: self._zet_tijd(d, t))
+            self.tijd_edits[sid] = e
+            lay.addWidget(e)
             if sid not in STANDAARD and len(self.s.dienstsoorten) > 1:
                 weg = knop("Weg", "small", lambda _=False, sid=sid: self._verwijder(sid))
                 weg.setToolTip("Deze dienstsoort weghalen")
@@ -198,9 +261,17 @@ class DienstsoortenEditor(QWidget):
         self.s.names[sid] = tekst.strip()
         self.gewijzigd.emit()
 
-    def _zet_tijd(self, d: dict, veld: str, tekst: str) -> None:
-        d[veld] = tekst if minuten(tekst) is not None else tekst.strip(":")
+    def _zet_tijd(self, d: dict, tekst: str) -> None:
+        d["van"] = tekst if minuten(tekst) is not None else tekst.strip(":")
+        self._sluit_aan()
         self.gewijzigd.emit()
+
+    def _sluit_aan(self) -> None:
+        """Elke soort loopt door tot het begin van de volgende."""
+        goed = sorted((d for d in self.s.dienstsoorten if minuten(d.get("van", "")) is not None),
+                      key=lambda d: minuten(d["van"]))
+        for d, volgende in zip(goed, goed[1:] + goed[:1]):
+            d["tot"] = volgende["van"]
 
     def _voeg_toe(self) -> None:
         gebruikt = {d.get("kleur") for d in self.s.dienstsoorten}
@@ -211,12 +282,25 @@ class DienstsoortenEditor(QWidget):
 
     def _verwijder(self, sid: str) -> None:
         self.s.verwijder_dienstsoort(sid)
+        self._sluit_aan()
         self._bouw()
         self.gewijzigd.emit()
 
+    def _zelfde_begin(self) -> list[str]:
+        gezien: dict[int, str] = {}
+        for d in self.s.dienstsoorten:
+            m = minuten(d.get("van", ""))
+            if m in gezien:
+                return [f"{gezien[m]} en {self.s.name_for(d['id'])} beginnen allebei vanaf "
+                        f"{d['van']}. Geef ze een andere tijd."]
+            if m is not None:
+                gezien[m] = self.s.name_for(d["id"])
+        return []
+
     def controleer(self) -> bool:
         """Toon wat er mis is; True als alles klopt (overlap mag niet)."""
-        fouten = controleer_dienstsoorten(self.s.dienstsoorten, self.s.names)
+        fouten = self._zelfde_begin() or controleer_dienstsoorten(
+            self.s.dienstsoorten, self.s.names)
         self.fout.setText("\n".join(fouten))
         self.fout.setVisible(bool(fouten))
         return not fouten
@@ -251,8 +335,8 @@ class Instelhulp(QWidget):
         self._worker: _Worker | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(56, 32, 56, 32)
-        root.setSpacing(18)
+        root.setContentsMargins(40, 24, 40, 24)
+        root.setSpacing(14)
 
         kop = QHBoxLayout()
         kop.setSpacing(16)
@@ -278,7 +362,7 @@ class Instelhulp(QWidget):
         if not alleen_agenda:
             self.pagina.addWidget(self._stap_diensten())
             self.pagina.addWidget(self._stap_voorkeuren())
-        root.addWidget(self.pagina, stretch=1)
+        root.addWidget(schuifvak(self.pagina), stretch=1)  # knoppen blijven in beeld
 
         onder = QHBoxLayout()
         self.terug_btn = knop("Terug", "big", self._terug)
@@ -358,8 +442,8 @@ class Instelhulp(QWidget):
         for b in self.backends:
             titel, uitleg, icoon = KOPPELING_TEKST.get(b.id, (b.label, "", "agenda"))
             k = KeuzeKaart(titel, uitleg, icoon=icoon)
-            k.setMinimumHeight(220)
-            k.clicked.connect(lambda b=b: self._kies_koppeling(b))
+            k.setMinimumHeight(180)
+            k.clicked.connect(lambda _=False, b=b: self._kies_koppeling(b))
             self.kaarten[b.id] = k
             kaarten.addWidget(k, stretch=1)
         lay.addLayout(kaarten)
@@ -376,14 +460,14 @@ class Instelhulp(QWidget):
         rij.setSpacing(16)
         self.agenda_combo = QComboBox()
         self.agenda_combo.setMinimumHeight(52)
+        self.agenda_combo.setAccessibleName("Agenda voor je diensten")
+        self.agenda_combo.activated.connect(lambda _i: self._agenda_tip())
         self.agenda_combo.setStyleSheet("font-size: 17px; font-weight: 600;")
         rij.addWidget(self.agenda_combo, stretch=1)
         self.zoek_btn = knop("Opnieuw zoeken", "big", self._laad_agendas)
         rij.addWidget(self.zoek_btn)
         av.addLayout(rij)
-        self.agenda_status = label("Tip: een aparte agenda voor je rooster, bijvoorbeeld "
-                                   "“Werkrooster”, houdt je diensten en je eigen afspraken uit "
-                                   "elkaar. Die maak je in je agenda-app.", "statusDim", wrap=True)
+        self.agenda_status = label(AGENDA_TIP, "statusDim", wrap=True)
         av.addWidget(self.agenda_status)
         lay.addWidget(self.agenda_vak)
 
@@ -412,6 +496,7 @@ class Instelhulp(QWidget):
 
     def _laad_agendas(self) -> None:
         backend = self.koppeling
+        self._agenda_tip()  # een oude foutmelding niet laten staan
         self.agenda_combo.clear()
         self.agenda_combo.addItem("Agenda's zoeken…", None)
         self.agenda_combo.setEnabled(False)
@@ -451,6 +536,10 @@ class Instelhulp(QWidget):
         self._worker.failed.connect(mislukt)
         self._worker.start()
 
+    def _agenda_tip(self) -> None:
+        self.agenda_status.setText(AGENDA_TIP)
+        herpolish(self.agenda_status, "statusDim")
+
     def _agenda_fout(self, tekst: str) -> None:
         self.agenda_status.setText(tekst)
         herpolish(self.agenda_status, "statusError")
@@ -479,13 +568,13 @@ class Instelhulp(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
         self._kop(lay, "Hoe heten de diensten bij jullie?",
-                  "De app geeft elke dienst een naam op basis van de begintijd. Pas de namen "
-                  "en tijden aan zoals jullie het op het werk zeggen.")
+                  "De app geeft elke dienst een naam op basis van de tijd waarop hij begint. Vul "
+                  "per soort de vroegste begintijd in; de naam geldt tot de volgende soort begint.")
         self.balk = Tijdbalk(self.s)
         lay.addWidget(self.balk)
         lay.addSpacing(6)
         rij = QHBoxLayout()
-        rij.setSpacing(36)
+        rij.setSpacing(20)
         self.editor = DienstsoortenEditor(self.s)
         self.editor.gewijzigd.connect(self._ververs_diensten)
         links = QVBoxLayout()
@@ -493,7 +582,7 @@ class Instelhulp(QWidget):
         links.addStretch()
         rij.addLayout(links, stretch=5)
         vak, self._diensten_lay = kaart()
-        vak.setMinimumWidth(360)
+        vak.setMinimumWidth(260)
         rij.addWidget(vak, stretch=3)
         lay.addLayout(rij, stretch=1)
         return w
@@ -547,6 +636,8 @@ class Instelhulp(QWidget):
         r.addLayout(tekst, stretch=1)
         sw = ToggleSwitch()
         sw.setChecked(aan)
+        sw.setAccessibleName(titel)
+        sw.setAccessibleDescription(uitleg)
         sw.toggled.connect(self._ververs_voorkeuren)
         r.addWidget(sw)
         lay.addWidget(vak)
@@ -560,7 +651,7 @@ class Instelhulp(QWidget):
         self._kop(lay, "Wat wil je in je agenda zien?", "Rechts zie je meteen hoe het eruit "
                   "komt te zien.")
         rij = QHBoxLayout()
-        rij.setSpacing(36)
+        rij.setSpacing(20)
         links = QVBoxLayout()
         links.setSpacing(14)
         self.vrij_sw = self._schakel(links, "Vrije dagen ook tonen",
@@ -585,7 +676,11 @@ class Instelhulp(QWidget):
         self.herinnering.addItem("Geen herinnering", None)
         for tekst, m in REMINDER_PRESETS:
             self.herinnering.addItem(tekst, m)
-        i = self.herinnering.findData(self.s.reminder_for(ShiftType.OCHTEND.value))
+        self.herinnering.setAccessibleName("Herinnering vóór een dienst")
+        nu = self.s.reminder_for(ShiftType.OCHTEND.value)
+        if nu is not None and self.herinnering.findData(nu) < 0:
+            self.herinnering.addItem(f"{nu} minuten ervoor", nu)
+        i = self.herinnering.findData(nu)
         self.herinnering.setCurrentIndex(max(0, i))
         # Alleen wegschrijven als hier echt iets gekozen is; anders blijven
         # de herinneringen per dienstsoort uit Instellingen staan.
@@ -598,7 +693,7 @@ class Instelhulp(QWidget):
         links.addStretch()
         rij.addLayout(links, stretch=5)
         vb, self._voorbeeld_lay = kaart()
-        vb.setMinimumWidth(380)
+        vb.setMinimumWidth(280)
         rij.addWidget(vb, stretch=3)
         lay.addLayout(rij, stretch=1)
         return w

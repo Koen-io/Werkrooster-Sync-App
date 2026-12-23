@@ -10,10 +10,11 @@ import copy
 import logging
 import os
 import time
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -34,14 +35,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..calendars.base import CalendarError
 from ..calendars.ics_export import IcsExportBackend
 from ..calendars.registry import all_backends, get_backend
 from ..core import bijwerken as bw
 from ..core import settings as settings_mod
 from ..core.classifier import apply_classification, code_van, onbekende_codes
 from ..core.models import Shift, ShiftType
-from ..core.pdf_parser import Roster, read_roster
+from ..core.logbook import zonder_inhoud
+from ..core.pdf_parser import PdfParseError, Roster, read_roster
 from ..core.settings import Settings
 from . import theme
 from .settings_dialog import SettingsPanel, _Worker
@@ -62,6 +63,7 @@ from .widgets import (
     label,
     leeg_layout,
     periode_tekst,
+    schuifvak,
     tijden,
 )
 
@@ -87,7 +89,7 @@ def _pil(uitkomst: str) -> Pil:
     if uitkomst == bw.NIEUW:
         return Pil("+ Nieuw", theme.ACCENT, theme.ACCENT_TEXT)
     if uitkomst == bw.GEWIJZIGD:
-        return Pil("Gewijzigd", theme.OCHTEND, theme.ACCENT_TEXT)
+        return Pil("Gewijzigd", "", theme.ACCENT, theme.ACCENT)
     if uitkomst == bw.VERVANGT_CONCEPT:
         return Pil("Vervangt concept", theme.BORDER, theme.TEXT)
     if uitkomst == bw.STAAT_ER_AL:
@@ -103,10 +105,23 @@ def _pil(uitkomst: str) -> Pil:
     return Pil("Overgeslagen", "", theme.TEXT_DIM, theme.BORDER)
 
 
-def _overlapt(a: Roster, b: Roster) -> bool:
-    if not a.periode or not b.periode:
-        return True
-    return a.periode[0] <= b.periode[1] and b.periode[0] <= a.periode[1]
+def _wijziging(stap: bw.Stap) -> str:
+    """Wat er aan een bestaand item verandert, in gewone woorden."""
+    voor, na = stap.voor, stap.na
+    delen = []
+    if voor.title.strip() != na.title.strip():
+        delen.append(f"was “{voor.title.strip()}”")
+    if (voor.start, voor.end, voor.all_day) != (na.start, na.end, na.all_day):
+        tijd = tijden(voor.start, voor.end, voor.all_day)
+        delen.append(tijd if delen else f"was {tijd}")
+    if not delen and voor.reminder_minutes != na.reminder_minutes:
+        def tekst(m: int | None) -> str:
+            if m is None:
+                return "geen"
+            return f"{m // 60} uur ervoor" if m and m % 60 == 0 else f"{m} minuten ervoor"
+        delen.append(f"herinnering: {tekst(na.reminder_minutes)} "
+                     f"(was {tekst(voor.reminder_minutes)})")
+    return ", ".join(delen) or "uitleg in de notitie bijgewerkt"
 
 
 def _dag_van(x: Shift) -> date:
@@ -118,11 +133,11 @@ class OnbekendeCode(QWidget):
     """Eén keer vragen wat een onbekende code uit het rooster is."""
 
     def __init__(self, code: str, voorbeelden: list[Shift], settings: Settings, klaar,
-                 parent=None):
+                 terug=None, parent=None):
         super().__init__(parent)
         self.code = code
         root = QVBoxLayout(self)
-        root.setContentsMargins(56, 40, 56, 32)
+        root.setContentsMargins(40, 28, 40, 24)
         root.setSpacing(14)
         boven = QLabel("Eén ding weten we nog niet")
         boven.setStyleSheet(f"color: {theme.WARN}; font-size: 16px; font-weight: 700;")
@@ -156,17 +171,20 @@ class OnbekendeCode(QWidget):
         self.kaarten: dict[str, KeuzeKaart] = {}
         for i, (titel, tekst, kleur, sleutel) in enumerate(keuzes):
             k = KeuzeKaart(titel, tekst, stip=kleur)
-            k.setMinimumHeight(150)
-            k.clicked.connect(lambda sleutel=sleutel: klaar(code, sleutel, self.onthoud.isChecked()))
+            k.setMinimumHeight(120)
+            k.clicked.connect(lambda _=False, sleutel=sleutel: klaar(code, sleutel, self.onthoud.isChecked()))
             self.kaarten[sleutel] = k
             rooster.addWidget(k, i // 2, i % 2)
-        root.addLayout(rooster, stretch=1)
+        root.addLayout(rooster)
+        root.addStretch()
         onder = QHBoxLayout()
         self.onthoud = QCheckBox("Onthoud mijn keuze voor volgende roosters")
         self.onthoud.setChecked(True)
         self.onthoud.setStyleSheet("font-size: 16px;")
         onder.addWidget(self.onthoud)
         onder.addStretch()
+        if terug:
+            onder.addWidget(knop("Ander bestand kiezen", "big", terug))
         onder.addWidget(knop("Nu overslaan", "big", lambda: klaar(code, "", False)))
         root.addLayout(onder)
 
@@ -194,11 +212,15 @@ class MainWindow(QMainWindow):
         self._eenmalig: dict[str, str] = {}
         self._worker: _Worker | None = None
         self._bezig = False
+        self._schrijft = False        # verandert de lopende taak iets in de agenda?
+        self._taaktekst = ""
+        self._extra: QWidget | None = None
+        self._extra_vak: QWidget | None = None
         self._laatste_teken = time.monotonic()
         self.uitkomst: bw.Uitkomst | None = None
 
         self.setWindowTitle("Werkrooster Sync")
-        self.setMinimumSize(1000, 720)
+        self.setMinimumSize(900, 500)  # past op 1366x768 met Windows op 150%
         self.setStyleSheet(theme.QSS)
 
         self._stack = QStackedWidget()
@@ -206,8 +228,8 @@ class MainWindow(QMainWindow):
         hoofd = QWidget()
         self._stack.addWidget(hoofd)
         root = QVBoxLayout(hoofd)
-        root.setContentsMargins(56, 30, 56, 30)
-        root.setSpacing(22)
+        root.setContentsMargins(40, 20, 40, 20)
+        root.setSpacing(16)
 
         kop = QHBoxLayout()
         kop.setSpacing(12)
@@ -223,10 +245,11 @@ class MainWindow(QMainWindow):
         self.stappen = StepBar()
         root.addWidget(self.stappen)
 
+        self._voortgangen: list[tuple[QProgressBar, QLabel]] = []
         self.pagina = QStackedWidget()
-        self.pagina.addWidget(self._bouw_kiezen())
+        self.pagina.addWidget(schuifvak(self._bouw_kiezen()))
         self.pagina.addWidget(self._bouw_controle())
-        self.pagina.addWidget(self._bouw_klaar())
+        self.pagina.addWidget(schuifvak(self._bouw_klaar()))
         root.addWidget(self.pagina, stretch=1)
         self._ververs_agendabalk()
 
@@ -256,13 +279,21 @@ class MainWindow(QMainWindow):
         self.nog_een_btn.setEnabled(not aan)
         self.ongedaan_btn.setEnabled(not aan)
         self.veranderd_btn.setEnabled(not aan)
-        self.voortgang.setVisible(aan)
-        self.voortgang_lbl.setVisible(aan)
+        for balk, tekst in self._voortgangen:
+            balk.setVisible(aan)
+            tekst.setVisible(aan)
         if aan:
             self.zet_btn.setEnabled(False)
 
+    def resizeEvent(self, event):  # noqa: N802 (Qt API)
+        super().resizeEvent(event)
+        # Laag scherm (Windows op 150%): versiering weg, zodat de knoppen passen.
+        laag = self.height() < 640
+        self.drop_zone.icoon.setVisible(not laag)
+        self.vink.setVisible(not laag)
+
     def closeEvent(self, event):  # noqa: N802 (Qt API)
-        if self._bezig:
+        if self._bezig and self._schrijft:
             if time.monotonic() - self._laatste_teken < VASTGELOPEN_NA:
                 QMessageBox.information(self, "Even wachten",
                                         "De app is bezig met je agenda. Wacht tot hij klaar is, "
@@ -273,21 +304,34 @@ class MainWindow(QMainWindow):
             # eigen venster staan te wachten): bied een uitweg.
             if QMessageBox.question(
                     self, "De agenda reageert niet",
-                    "Je agenda-app reageert al een tijd niet. Kijk of daar een venster "
-                    "openstaat dat op een antwoord wacht.\n\nToch afsluiten? Dagen die al "
-                    "klaar zijn, blijven in je agenda staan. Lees het rooster daarna "
-                    "opnieuw in; de app maakt het dan af.",
+                    "Je agenda-app heeft al even niets laten horen. Bij een volle agenda kan "
+                    "dat een paar minuten duren. Kijk ook of daar een venster openstaat dat op "
+                    "een antwoord wacht.\n\nToch afsluiten? Wat al klaar is, blijft in je "
+                    "agenda staan. " + self._hervatten,
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
             log.warning("Afgesloten terwijl de agenda niet reageerde")
-            logging.shutdown()
-            os._exit(0)  # de achtergronddraad hangt in de agenda-app en stopt nooit
+            self._stop_meteen()  # de achtergronddraad hangt in de agenda-app
+        if any(t.isRunning() for t in self.findChildren(QThread)):
+            # Er wordt alleen nog iets gelezen of opgezocht. Een lopende draad
+            # laten opruimen door Qt laat de app crashen; hier valt niets te verliezen.
+            self._stop_meteen()
         super().closeEvent(event)
 
-    def _start(self, fn, klaar, met_voortgang: bool = False) -> None:
+    @staticmethod
+    def _stop_meteen() -> None:
+        logging.shutdown()
+        os._exit(0)
+
+    def _start(self, fn, klaar, tekst: str = "Bezig met je agenda", met_voortgang: bool = False,
+               schrijft: bool = False, hervatten: str = "") -> None:
+        """Voer agenda-werk uit in de achtergrond. *hervatten*: wat de gebruiker
+        moet doen als hij de app halverwege afsluit."""
         self._laatste_teken = time.monotonic()
+        self._schrijft, self._taaktekst, self._hervatten = schrijft, tekst, hervatten
+        self._op_voortgang(0, 0, "")
         self._zet_bezig(True)
         self._worker = _Worker(fn, self, met_voortgang=met_voortgang)
 
@@ -306,13 +350,19 @@ class MainWindow(QMainWindow):
 
     def _op_voortgang(self, gedaan: int, totaal: int, _tekst: str) -> None:
         self._laatste_teken = time.monotonic()
-        self.voortgang.setRange(0, max(1, totaal))
-        self.voortgang.setValue(gedaan)
-        self.voortgang_lbl.setText(f"Bezig met je agenda: {gedaan} van {totaal}")
+        for balk, regel in self._voortgangen:
+            balk.setRange(0, totaal)  # 0 tot 0: een lopende balk zonder eind
+            balk.setValue(gedaan)
+            regel.setText(f"{self._taaktekst}: {gedaan} van {totaal}" if totaal
+                          else _tekst or f"{self._taaktekst}…")
 
     def _fout(self, melding: str) -> None:
         """Een fout bij agenda-werk: op het scherm waar je bent."""
-        if self.pagina.currentIndex() == 1:
+        if self.pagina.currentIndex() == 1 and not self.plannen \
+                and self._koppeling().can_inspect_calendar:
+            self._toon_leeg(f"Je agenda kon niet worden bekeken.\n\n{melding}",
+                            "Opnieuw proberen", self._naar_controle)
+        elif self.pagina.currentIndex() == 1:
             self.status.setText(melding)
             self.status.setVisible(True)
             herpolish(self.status, "statusError")
@@ -329,7 +379,7 @@ class MainWindow(QMainWindow):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(24)
+        lay.setSpacing(16)
         self.drop_zone = DropZone()
         self.drop_zone.files_selected.connect(self.load_files)
         self.drop_zone.hulp_btn.clicked.connect(self.open_handleiding)
@@ -386,8 +436,12 @@ class MainWindow(QMainWindow):
                 try:
                     roosters.append(read_roster(pad, self.settings))
                 except Exception as exc:  # PdfParseError en kapotte bestanden
+                    log.error("Rooster inlezen mislukt: %s", zonder_inhoud(exc))
+                    uitleg = str(exc) if isinstance(exc, PdfParseError) else (
+                        "Haal de pdf opnieuw uit BVCM. Lukt het dan nog niet? Klik op "
+                        "Feedback en stuur het logboek mee.")
                     self.drop_zone.toon_fout(
-                        f"“{Path(pad).name}” kon niet worden gelezen. {exc}")
+                        f"“{Path(pad).name}” kon niet worden gelezen. {uitleg}")
                     return
         finally:
             QApplication.restoreOverrideCursor()
@@ -397,6 +451,8 @@ class MainWindow(QMainWindow):
         self.keuzes = bw.Keuzes()
         self._laten = set()
         self._nee = set()
+        # "Alleen deze keer" en "Nu overslaan" gelden voor één rooster.
+        self._eenmalig, self._gevraagd = {}, set()
         self._deel_in()
         self._vraag_of_ga_door()
 
@@ -417,8 +473,13 @@ class MainWindow(QMainWindow):
 
     def _vraag_code(self, code: str) -> None:
         voorbeelden = [x for x in self._alle_shifts() if x.onbekend and code_van(x) == code]
-        pagina = OnbekendeCode(code, voorbeelden, self.settings, self._code_gekozen)
+        pagina = OnbekendeCode(code, voorbeelden, self.settings, self._code_gekozen,
+                               terug=self._ander_bestand)
         self._toon_extra(pagina)
+
+    def _ander_bestand(self) -> None:
+        self._sluit_extra()
+        self.reset_file()
 
     def _code_gekozen(self, code: str, sleutel: str, onthoud: bool) -> None:
         self._gevraagd.add(code)
@@ -435,15 +496,27 @@ class MainWindow(QMainWindow):
         """Een volledige pagina over het hoofdscherm (instellingen, instelhulp, vraag)."""
         self._sluit_extra()
         self._extra = w
-        self._stack.addWidget(w)
-        self._stack.setCurrentWidget(w)
+        # Op een klein scherm schuift de pagina, zodat de knoppen bereikbaar blijven.
+        self._extra_vak = schuifvak(w)
+        self._stack.addWidget(self._extra_vak)
+        self._stack.setCurrentWidget(self._extra_vak)
 
     def _sluit_extra(self) -> None:
-        w = getattr(self, "_extra", None)
+        w, vak = self._extra, self._extra_vak
         if w is not None:
-            self._stack.removeWidget(w)
-            w.deleteLater()
-            self._extra = None
+            w.gesloten = True
+            self._stack.removeWidget(vak)
+            vak.hide()
+            draden = [t for t in w.findChildren(QThread) if t.isRunning()]
+            if draden:
+                # Pas weggooien als het achtergrondwerk klaar is: een lopende
+                # draad opruimen laat de hele app crashen.
+                for t in draden:
+                    t.finished.connect(lambda: vak.deleteLater() if not any(
+                        d.isRunning() for d in draden) else None)
+            else:
+                vak.deleteLater()
+            self._extra = self._extra_vak = None
         self._stack.setCurrentIndex(0)
 
     # ------------------------------------------------------------------
@@ -453,11 +526,11 @@ class MainWindow(QMainWindow):
         w = QWidget()
         lay = QHBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(40)
+        lay.setSpacing(28)
 
         links = QVBoxLayout()
-        links.setSpacing(14)
-        self.titel = label("Klopt dit met je rooster?", "bigTitle")
+        links.setSpacing(12)
+        self.titel = label("Klopt dit met je rooster?", "bigTitle", wrap=True)
         links.addWidget(self.titel)
         self.ondertitel = label("", "lead", wrap=True)
         links.addWidget(self.ondertitel)
@@ -486,14 +559,9 @@ class MainWindow(QMainWindow):
         self.status = label("", "statusDim", wrap=True)
         self.status.setVisible(False)
         links.addWidget(self.status)
-        self.voortgang = QProgressBar()
-        self.voortgang.setVisible(False)
-        links.addWidget(self.voortgang)
-        self.voortgang_lbl = label("", "statusDim")
-        self.voortgang_lbl.setVisible(False)
-        links.addWidget(self.voortgang_lbl)
+        self.voortgang, self.voortgang_lbl = self._voortgangsbalk(links)
         self.zet_btn = knop("Zet in mijn agenda", "primary", self.start_bijwerken)
-        self.zet_btn.setMinimumHeight(64)
+        self.zet_btn.setMinimumHeight(56)
         links.addWidget(self.zet_btn)
         self.ander_bestand_btn = knop("Ander bestand kiezen", "big", self.reset_file)
         links.addWidget(self.ander_bestand_btn)
@@ -521,6 +589,15 @@ class MainWindow(QMainWindow):
         lay.addWidget(rechts, stretch=1)
         return w
 
+    def _voortgangsbalk(self, lay: QVBoxLayout) -> tuple[QProgressBar, QLabel]:
+        balk, tekst = QProgressBar(), label("", "statusDim", wrap=True)
+        balk.setAccessibleName("Voortgang")
+        for x in (balk, tekst):
+            x.setVisible(False)
+            lay.addWidget(x)
+        self._voortgangen.append((balk, tekst))
+        return balk, tekst
+
     def _naar_controle(self) -> None:
         self.plannen = []
         self.stappen.zet(1)
@@ -541,17 +618,14 @@ class MainWindow(QMainWindow):
             self._toon_bestand_plan()
             return
         if not self.settings.calendar_name:
-            self._toon_leeg("Kies eerst in welke agenda je diensten moeten komen.")
-            self.status.setText("Er is nog geen agenda gekozen. Klik op “Instellingen” of "
-                                "ga terug en kies “Andere agenda”.")
-            self.status.setVisible(True)
-            herpolish(self.status, "statusError")
+            self._toon_leeg("Kies eerst in welke agenda je diensten moeten komen.",
+                            "Agenda kiezen", self.open_agenda_kiezen)
             return
         self._momentopname = bw.Momentopname(backend)
         self._vraagdagen = {}
         self._plan()
 
-    def _toon_leeg(self, tekst: str) -> None:
+    def _toon_leeg(self, tekst: str, knoptekst: str = "", actie=None) -> None:
         leeg_layout(self.lijst)
         leeg_layout(self.tegels)
         leeg_layout(self.meldingen_links)
@@ -559,6 +633,11 @@ class MainWindow(QMainWindow):
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lijst.addStretch()
         self.lijst.addWidget(lbl)
+        if actie:
+            # Pas na de klik: de knop zelf wordt bij de actie opgeruimd.
+            self.lijst.addSpacing(16)
+            self.lijst.addWidget(knop(knoptekst, "primary", lambda: QTimer.singleShot(0, actie)),
+                                 alignment=Qt.AlignmentFlag.AlignCenter)
         self.lijst.addStretch()
         self.zet_btn.setEnabled(False)
 
@@ -596,8 +675,9 @@ class MainWindow(QMainWindow):
                 return
             klaar(uit)
             return
-        self._toon_leeg("Je agenda wordt bekeken…")
-        self._start(plan, klaar)
+        self._toon_leeg("Je agenda wordt bekeken…\n\nStaat er veel in, dan kan dat een paar "
+                        "minuten duren.")
+        self._start(plan, klaar, "Je agenda wordt bekeken")
 
     def _per_dag(self) -> dict[date, tuple[bw.DagPlan, bw.Plan, Roster]]:
         """Per dag het plan van het rooster dat wint (het laatste op rang)."""
@@ -637,7 +717,7 @@ class MainWindow(QMainWindow):
                   for k in TEGEL_VOLGORDE if tel.get(k)]
         for i, (n, woord, kleur) in enumerate(tegels):
             t = Tegel(n, woord, kleur)
-            t.setMinimumHeight(88)
+            t.setMinimumHeight(78)
             self.tegels.addWidget(t, i // 2, i % 2)
 
         # links: verwijderen of alleen toevoegen
@@ -681,6 +761,12 @@ class MainWindow(QMainWindow):
         for m in meldingen:
             self._vraagkaart(m, [])
         self._vragen(dagen)
+        k = self.keuzes
+        if self._laten or self._nee or k.ouder_toestaan or k.andere_inhoud_toestaan \
+                or k.onbegrepen_bevestigd or k.oude_items_zijn_van_mij:
+            self._vraagkaart("Je hebt hierboven al iets gekozen. Bedenk je je, dan kun je "
+                             "opnieuw kiezen.", [("Opnieuw kiezen", self._opnieuw_kiezen)],
+                             rustig=True)
         for dag, (dp, p, r) in dagen.items():
             self._dagrijen(dp, p, r)
         self.lijst.addStretch()
@@ -697,6 +783,9 @@ class MainWindow(QMainWindow):
         t.setTextFormat(Qt.TextFormat.RichText)
         t.setWordWrap(True)
         t.setStyleSheet(f"color: {theme.TEXT_DIM}; font-size: 15px;")
+        t.ensurePolished()
+        # In het schuifvak links drukt Qt de tekst anders in elkaar.
+        t.setMinimumHeight(t.heightForWidth(225))
         r.addWidget(t, stretch=1)
         return w
 
@@ -711,12 +800,21 @@ class MainWindow(QMainWindow):
         if n:
             self.zet_btn.setText(f"Zet {n} {'wijziging' if n == 1 else 'wijzigingen'} "
                                  "in mijn agenda")
+        elif any(dp.netto_weg and not dp.keuze_nodig and not p.alleen_toevoegen
+                 for dp, p, _r in self._per_dag().values()):
+            self.zet_btn.setText("Vink eerst aan: dat mag weg")
         else:
             self.zet_btn.setText("Er is niets te veranderen")
         self.zet_btn.setEnabled(bool(n) and not self._bezig)
 
-    def _vraagkaart(self, tekst: str, knoppen: list[tuple[str, object]]) -> None:
-        vak, vl = kaart("warnBox" if knoppen else "card")
+    def _opnieuw_kiezen(self) -> None:
+        self.keuzes = bw.Keuzes()
+        self._laten, self._nee, self._vraagdagen = set(), set(), {}
+        QTimer.singleShot(0, self._plan)
+
+    def _vraagkaart(self, tekst: str, knoppen: list[tuple[str, object]],
+                    rustig: bool = False) -> None:
+        vak, vl = kaart("warnBox" if knoppen and not rustig else "card")
         vl.setContentsMargins(18, 14, 18, 14)
         t = label(tekst, "", wrap=True)
         t.setStyleSheet("font-size: 15px;")
@@ -724,7 +822,8 @@ class MainWindow(QMainWindow):
         if knoppen:
             rij = QHBoxLayout()
             for i, (k, actie) in enumerate(knoppen):
-                rij.addWidget(knop(k, "smallPrimary" if i == 0 else "small", actie))
+                rij.addWidget(knop(
+                    k, "smallPrimary" if i == 0 and not rustig else "small", actie))
             rij.addStretch()
             vl.addLayout(rij)
         self.lijst.addWidget(vak)
@@ -739,7 +838,12 @@ class MainWindow(QMainWindow):
     def _kies_dag(self, veld: str, dag: date, aan: bool = True) -> None:
         (getattr(self.keuzes, veld).add if aan else getattr(self.keuzes, veld).discard)(dag)
         # Na het afhandelen van de klik: het vinkje zelf wordt opnieuw opgebouwd.
-        QTimer.singleShot(0, self._plan)
+        # Daarna de focus terug, anders begint wie met Tab werkt weer bovenaan.
+        def verwerk() -> None:
+            self._plan()
+            if dag in self._vinkjes:
+                self._vinkjes[dag].setFocus()
+        QTimer.singleShot(0, verwerk)
 
     def _kies_alles(self, aan: bool) -> None:
         for dag, (veld, _reden) in self._vraagdagen.items():
@@ -805,6 +909,7 @@ class MainWindow(QMainWindow):
 
     def _vinkjeskaart(self) -> None:
         n = len(self._vraagdagen)
+        self._vinkjes: dict[date, QCheckBox] = {}
         vak, vl = kaart("warnBox")
         vl.setContentsMargins(18, 14, 18, 14)
         t = label(f"Op {n} {'dag' if n == 1 else 'dagen'} staat al iets van de app dat niet "
@@ -825,6 +930,8 @@ class MainWindow(QMainWindow):
             vink.setMinimumWidth(120)  # datums onder elkaar, uitleg op één lijn
             vink.setChecked(dag in getattr(self.keuzes, veld))
             vink.toggled.connect(lambda aan, d=dag, v=veld: self._kies_dag(v, d, aan))
+            vink.setAccessibleName(f"{dag_lang(dag)} vervangen")
+            self._vinkjes[dag] = vink
             regel.addWidget(vink)
             uitleg = label(reden, "statusDim", wrap=True)
             regel.addWidget(uitleg, stretch=1)
@@ -838,7 +945,7 @@ class MainWindow(QMainWindow):
         rij.setStyleSheet(f"QFrame {{ border: none; border-bottom: 1px solid {theme.BORDER}; }}"
                           " QLabel { border: none; }")
         r = QHBoxLayout(rij)
-        r.setContentsMargins(0, 14, 0, 14)
+        r.setContentsMargins(0, 10, 0, 10)
         r.setSpacing(10)
         d = QLabel(datum)
         d.setFixedWidth(84)
@@ -848,21 +955,21 @@ class MainWindow(QMainWindow):
             r.addSpacing(16)
         else:
             r.addWidget(Stip(kleur, 16))
-        n = QLabel(naam if len(naam) <= 17 else naam[:16] + "…")
-        n.setToolTip(naam)
-        n.setFixedWidth(160)  # "Ochtend (concept)" past
+        midden = QVBoxLayout()
+        midden.setSpacing(2)
+        n = label(naam, wrap=True)
         n.setStyleSheet(f"font-size: 17px; font-weight: 700; "
                         f"color: {theme.TEXT_DIM if gedimd else theme.TEXT};")
-        r.addWidget(n)
+        midden.addWidget(n)
+        if taak:  # onder de naam, zodat hij nooit wordt afgekapt
+            k = label(taak, wrap=True)
+            k.setStyleSheet(f"color: {theme.TEXT_DIM}; font-size: 14px;")
+            midden.addWidget(k)
+        r.addLayout(midden, stretch=1)
         t = QLabel(tijd)
         t.setFixedWidth(104)
         t.setStyleSheet("font-size: 16px;")
         r.addWidget(t)
-        k = QLabel(taak)
-        k.setToolTip(taak)
-        k.setStyleSheet(f"color: {theme.TEXT_DIM}; font-size: 15px;")
-        k.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        r.addWidget(k, stretch=1)
         if pil is not None:
             r.addWidget(pil)
         self.lijst.addWidget(rij)
@@ -890,9 +997,8 @@ class MainWindow(QMainWindow):
             taak = x.info if x.shift_type != ShiftType.AFSPRAAK else ""
             stap = next((st for st in dp.stappen if st.actie == "werk_bij" and st.na
                          and st.na.start == x.start and st.voor), None)
-            if stap and (stap.voor.start, stap.voor.end) != (stap.na.start, stap.na.end):
-                was = tijden(stap.voor.start, stap.voor.end, stap.voor.all_day)
-                taak = f"{taak} · was {was}" if taak else f"was {was}"
+            if stap and not dp.keuze_nodig:
+                taak = " · ".join(t for t in (taak, _wijziging(stap)) if t)
             if soort == bw.OVERGESLAGEN and dp.reden and i == 0:
                 taak = dp.reden
             self._rij(datum if i == 0 else "", theme.kleur_voor(s, x.sleutel), self._naam(x),
@@ -957,11 +1063,8 @@ class MainWindow(QMainWindow):
         if not backend.can_inspect_calendar:
             self._maak_bestand(backend)
             return
-        s = Settings.from_dict(self._indeel_instellingen().to_dict())
-        roosters, plannen, keuzes = list(self.roosters), list(self.plannen), self.keuzes
+        plannen, keuzes = list(self.plannen), self.keuzes
         self.status.setVisible(False)
-        self.voortgang.setRange(0, 0)
-        self.voortgang_lbl.setText("Bezig met je agenda…")
 
         def uitvoeren(voortgang):
             beheer = bw.Beheer.laad()
@@ -969,16 +1072,13 @@ class MainWindow(QMainWindow):
             gebruikt = []
             # Eén ronde: ongedaan maken draait straks alle roosters terug.
             ronde = datetime.now().isoformat()
-            for i, (r, plan) in enumerate(zip(roosters, plannen)):
-                if any(_overlapt(r, eerder) for eerder in roosters[:i]):
-                    # Een eerder rooster heeft deze dagen net veranderd.
-                    try:
-                        plan = bw.maak_plan(r, r.shifts, backend, s, beheer, keuzes)
-                    except CalendarError as exc:
-                        # Wat al in de agenda staat, moet op het klaar-scherm komen.
-                        totaal.fouten.append(
-                            f"Een van de roosters is niet verwerkt: {exc}")
-                        continue
+            for i, plan in enumerate(plannen):
+                # Per dag alleen het rooster dat wint, precies zoals op het
+                # controlescherm. Zo komt een concept er niet eerst in te staan
+                # om daarna weer weg te moeten.
+                later = {dp.dag for p in plannen[i + 1:] if p.eigenaar == plan.eigenaar
+                         for dp in p.dagen}
+                plan = replace(plan, dagen=[dp for dp in plan.dagen if dp.dag not in later])
                 uit = bw.voer_uit(plan, backend, beheer, keuzes, voortgang, ronde)
                 gebruikt.append(plan)
                 totaal.toegevoegd += uit.toegevoegd
@@ -989,14 +1089,12 @@ class MainWindow(QMainWindow):
                 totaal.fouten += uit.fouten
             return totaal, gebruikt
 
-        self._start(uitvoeren, self._klaar_bijgewerkt, met_voortgang=True)
+        self._start(uitvoeren, self._klaar_bijgewerkt, met_voortgang=True, schrijft=True,
+                    hervatten="Lees het rooster daarna opnieuw in; de app maakt het dan af.")
 
     def _maak_bestand(self, backend) -> None:
         per_rooster = self._bestand_shifts()
         naam = self.settings.calendar_name
-        self.voortgang.setRange(0, 0)
-        self.voortgang_lbl.setText("Het bestand wordt gemaakt…")
-
         def maak():
             backend.begin(naam)
             for r, xs in per_rooster:
@@ -1006,7 +1104,8 @@ class MainWindow(QMainWindow):
             backend.finalize()
             return backend.last_output, sum(len(xs) for _r, xs in per_rooster)
 
-        self._start(maak, self._klaar_bestand)
+        self._start(maak, self._klaar_bestand, "Het bestand wordt gemaakt", schrijft=True,
+                    hervatten="Maak het bestand daarna opnieuw.")
 
     # ------------------------------------------------------------------
     # Stap 3: klaar
@@ -1014,21 +1113,23 @@ class MainWindow(QMainWindow):
     def _bouw_klaar(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(0, 20, 0, 0)
-        lay.setSpacing(16)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(12)
         lay.addStretch()
-        self.vink = Vinkrondje(120)
+        self.vink = Vinkrondje(96)
         lay.addWidget(self.vink, alignment=Qt.AlignmentFlag.AlignCenter)
         lay.addSpacing(10)
         self.klaar_titel = label("Je agenda is bijgewerkt", "pageTitle")
         self.klaar_titel.setStyleSheet("font-size: 36px;")
+        self.klaar_titel.setWordWrap(True)
         self.klaar_titel.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.klaar_titel)
         self.klaar_tekst = label("", "lead", wrap=True)
         self.klaar_tekst.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.klaar_tekst.setStyleSheet("font-size: 18px;")
         lay.addWidget(self.klaar_tekst)
-        lay.addSpacing(12)
+        self._voortgangsbalk(lay)
+        lay.addSpacing(8)
         rij = QHBoxLayout()
         rij.addStretch()
         self.nog_een_btn = knop("Nog een rooster inlezen", "primary", self.reset_file)
@@ -1052,6 +1153,7 @@ class MainWindow(QMainWindow):
         self.klaar_info = self._melding_regel(
             "info", theme.TEXT_DIM, "Krijg je een nieuw rooster? Lees het gewoon opnieuw in. "
             "De app past alleen aan wat veranderd is en raakt je eigen afspraken niet aan.")
+        self.klaar_info.findChild(QLabel).setMinimumHeight(0)  # hier is de regel breed
         vl.addWidget(self.klaar_info)
         self.klaar_info_lbl = self.klaar_info.findChild(QLabel)
         lay.addWidget(vak)
@@ -1067,12 +1169,17 @@ class MainWindow(QMainWindow):
         uit, gebruikt = resultaat
         self.uitkomst, self._uitgevoerd = uit, gebruikt
         # Dagen waar eerst een keuze nodig was en die niet gemaakt is.
+        gelaten = []
         for p in gebruikt:
             for dp in p.dagen:
                 if dp.keuze_nodig and dp.dag not in uit.dagen_klaar:
-                    uit.niet_bijgewerkt.setdefault(
-                        dp.dag, "je koos om het te laten staan"
-                        if dp.dag in self._laten or dp.dag in self._vraagdagen else dp.reden)
+                    if dp.dag in self._laten or dp.dag in self._vraagdagen:
+                        gelaten.append(dp.dag)
+                    else:
+                        uit.niet_bijgewerkt.setdefault(dp.dag, dp.reden)
+        if uit.dagen_klaar and self.settings.laatste_roosters != self.paden:
+            self.settings.laatste_roosters = list(self.paden)
+            self.settings.save()
         self._naar_klaar()
         delen = [f"{n} {w}" for n, w in ((uit.toegevoegd, "toegevoegd"),
                                          (uit.bijgewerkt, "aangepast"),
@@ -1091,20 +1198,22 @@ class MainWindow(QMainWindow):
         else:
             self.vink.zet(theme.OK, "vink")
             self.klaar_titel.setText("Je agenda is bijgewerkt")
+        if gelaten:
+            zin = label(
+                "Zoals je koos, bleef staan wat er stond op "
+                + ", ".join(dag_kort(d) for d in sorted(gelaten)) + ".", "statusDim", wrap=True)
+            zin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.niet_vak.addWidget(zin)
         if uit.niet_bijgewerkt or (uit.fouten and gedaan):
             vak, vl = kaart("warnBox")
-            vak.setFixedWidth(620)
-            vl.addWidget(label("Deze dagen zijn niet bijgewerkt:", "", wrap=True))
+            if uit.niet_bijgewerkt:
+                vl.addWidget(label("Deze dagen zijn niet bijgewerkt:", "", wrap=True))
             for dag, reden in sorted(uit.niet_bijgewerkt.items()):
                 vl.addWidget(label(f"{dag_kort(dag)}: {reden}", "statusDim", wrap=True))
             for f in uit.fouten if gedaan else []:
                 vl.addWidget(label(f, "statusError", wrap=True))
-            # Past het scherm niet in de hoogte, dan drukt Qt deze regels in
-            # elkaar: geef ze hun volle hoogte en laat de tip onderaan weg.
-            for regel in vak.findChildren(QLabel):
-                regel.setMinimumHeight(regel.heightForWidth(620 - 44))
             self.klaar_info.parentWidget().setVisible(False)
-            self.niet_vak.addWidget(vak, alignment=Qt.AlignmentFlag.AlignCenter)
+            self.niet_vak.addWidget(vak)  # de hele pagina schuift als het niet past
         # Alleen na een ronde die zelf iets veranderde: anders draait de knop
         # de bijwerking van een vorige keer terug.
         self.ongedaan_btn.setVisible(bool(gedaan) and bw.kan_ongedaan())
@@ -1132,7 +1241,7 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle("Ongedaan maken")
-        box.setText("De app zet je agenda terug zoals hij was vóór deze keer. Items die je "
+        box.setText("De app zet je agenda terug zoals hij was vóór de laatste bijwerking. Items die je "
                     "sindsdien zelf hebt veranderd blijven staan.\n\nDoorgaan?")
         ja = box.addButton("Ja, maak ongedaan", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Nee", QMessageBox.ButtonRole.RejectRole)
@@ -1140,8 +1249,18 @@ class MainWindow(QMainWindow):
         if not self._bevestig(box, ja):
             return
         backend = self._koppeling()
-        self.klaar_tekst.setText("Bezig met terugzetten…")
-        self._start(lambda: bw.maak_ongedaan(backend, bw.Beheer.laad()), self._klaar_ongedaan)
+        self._sluit_extra()  # ook te starten vanuit Instellingen
+        self._naar_klaar()
+        self.klaar_info.parentWidget().setVisible(False)
+        self.veranderd_btn.setVisible(False)
+        self.ongedaan_btn.setVisible(False)
+        self.vink.zet(theme.ACCENT, "info")
+        self.klaar_titel.setText("Je agenda wordt teruggezet")
+        self.klaar_tekst.setText("Laat de app even openstaan.")
+        self._start(lambda voortgang: bw.maak_ongedaan(backend, bw.Beheer.laad(), voortgang),
+                    self._klaar_ongedaan, "Bezig met terugzetten", met_voortgang=True,
+                    schrijft=True, hervatten="Kies daarna Instellingen › Onderhoud › Laatste "
+                    "bijwerking ongedaan maken om de rest terug te zetten.")
 
     def _bevestig(self, box: QMessageBox, ja) -> bool:
         """Toon de vraag; apart zodat een test hem kan beantwoorden."""
@@ -1154,6 +1273,13 @@ class MainWindow(QMainWindow):
             self.vink.zet(theme.DANGER, "uitroep")
             self.klaar_titel.setText("Ongedaan maken is niet gelukt")
             self.klaar_tekst.setText(" ".join(uit.fouten))
+        elif uit.blijft_staan and not uit.hersteld:
+            self.vink.zet(theme.WARN, "uitroep")
+            self.klaar_titel.setText("Er is niets teruggezet")
+            self.klaar_tekst.setText(
+                f"{len(uit.blijft_staan)} item(s) staan anders in je agenda dan de app ze "
+                "achterliet. Heb je ze zelf veranderd, dan blijven ze zo staan. Zo niet, "
+                "probeer het dan over een paar minuten nog eens.")
         else:
             self.vink.zet(theme.OK, "vink")
             self.klaar_titel.setText("Je agenda is teruggezet")
@@ -1164,7 +1290,8 @@ class MainWindow(QMainWindow):
             if uit.fouten:
                 tekst += " · " + " ".join(uit.fouten)
             self.klaar_tekst.setText(tekst)
-        self.ongedaan_btn.setVisible(bw.kan_ongedaan() and bool(uit.fouten))
+        self.ongedaan_btn.setVisible(
+            bw.kan_ongedaan() and bool(uit.fouten or not uit.hersteld))
         self.veranderd_btn.setVisible(False)
 
     def toon_veranderingen(self) -> None:
@@ -1216,17 +1343,48 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _na_instellingen(self, settings: Settings | None = None) -> None:
         """Instellingen zijn veranderd: opnieuw indelen en plannen."""
+        vorige = self.settings
         self.settings = settings or Settings.load()
         self._sluit_extra()
         self._ververs_agendabalk()
         if self.roosters and self.pagina.currentIndex() == 1:
             self._deel_in()
             self._naar_controle()
+        elif vorige.werking() != self.settings.werking():
+            self._bied_opnieuw_aan()
+
+    def _bied_opnieuw_aan(self) -> None:
+        """Een andere instelling verandert de agenda pas als het rooster er
+        opnieuw door gaat. Bied dat meteen aan."""
+        paden = self.settings.laatste_roosters
+        if not paden or not self._koppeling().can_inspect_calendar:
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("Instellingen opgeslagen")
+        box.setStyleSheet(theme.QSS)
+        if not all(Path(p).is_file() for p in paden):
+            box.setText("Je instellingen zijn opgeslagen. Wat al in je agenda staat, verandert "
+                        "pas als je je rooster opnieuw inleest.")
+            self._bevestig(box, box.addButton("Oké", QMessageBox.ButtonRole.AcceptRole))
+            return
+        box.setText("Je instellingen zijn opgeslagen. Wat al in je agenda staat, is nog niet "
+                    "veranderd.\n\nWil je je laatste rooster opnieuw doorlopen? Je ziet eerst "
+                    "wat er verandert.")
+        ja = box.addButton("Ja, laat zien", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Niet nu", QMessageBox.ButtonRole.RejectRole)
+        if self._bevestig(box, ja):
+            self.reset_file()
+            self.load_files(paden)
 
     def open_settings(self) -> None:
         if self._bezig:
             return
-        panel = SettingsPanel(self.settings)
+        panel = SettingsPanel(self.settings, begintijden=[
+            x.start.hour * 60 + x.start.minute for x in self._alle_shifts()
+            if not x.all_day and x.shift_type not in
+            (ShiftType.VRIJ, ShiftType.AFSPRAAK, ShiftType.NEGEREN)])
+        panel.ongedaan.connect(self.maak_ongedaan)
         panel.saved.connect(lambda: self._na_instellingen())
         panel.cancelled.connect(self._sluit_extra)
         panel.instelhulp.connect(self.open_instelhulp)

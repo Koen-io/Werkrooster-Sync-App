@@ -40,8 +40,8 @@ class _SendWorker(QThread):
             self.done.emit()
         except FeedbackError as exc:
             self.failed.emit(str(exc))
-        except Exception as exc:  # pragma: no cover - defensive
-            self.failed.emit(f"Onverwachte fout: {exc}")
+        except Exception:  # pragma: no cover - defensive
+            self.failed.emit("Versturen is niet gelukt. Probeer het later opnieuw.")
 
 
 class FeedbackDialog(QDialog):
@@ -180,6 +180,10 @@ class FeedbackDialog(QDialog):
             "QPushButton#primary { padding: 11px 24px; font-size: 14px; }"
         )
         self.send_btn.clicked.connect(self._send)
+        # Enter in een tekstveld verstuurt, en opent niet per ongeluk een bestand.
+        self.voorbeeld_btn.setAutoDefault(False)
+        self.cancel_btn.setAutoDefault(False)
+        self.send_btn.setDefault(True)
         buttons.addWidget(self.cancel_btn)
         buttons.addWidget(self.send_btn)
         self._layout.addLayout(buttons)
@@ -282,8 +286,9 @@ class FeedbackDialog(QDialog):
 
         try:
             tekst = voorbeeld_uit_pdf(pad)
-        except Exception as exc:  # kapotte of andere pdf
-            self._error(f"Van dit bestand kon geen voorbeeld worden gemaakt ({exc}).")
+        except Exception:  # kapotte of andere pdf
+            self._error("Van dit bestand kon geen voorbeeld worden gemaakt. Is het wel je "
+                        "rooster uit BVCM?")
             return
         if self._bevestig_voorbeeld(tekst):
             self._voorbeeld = tekst

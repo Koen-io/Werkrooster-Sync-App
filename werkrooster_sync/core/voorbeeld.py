@@ -69,11 +69,13 @@ def _woord(woord: str, kolom: str | None, eerste: bool) -> str:
 def voorbeeld_uit_pdf(path: str | Path) -> str:
     regels = ["Werkrooster Sync - voorbeeldrooster (alleen de opbouw, geen inhoud)",
               "Per regel: x-positie:tekst. Vrije tekst is vervangen door x en 0."]
+    kolommen: list = []
     for nr, page in enumerate(PdfReader(str(path)).pages, 1):
         regels.append(f"--- pagina {nr}")
         rows = _page_rows(page)
         kop = _find_header(rows)
-        kop_i, kolommen = kop if kop else (-1, [])
+        # Een vervolgpagina zonder kopregel heeft de kolommen van de vorige.
+        kop_i, kolommen = kop or (-1, kolommen)
         for i, row in enumerate(rows):
             delen = []
             for x, tekst in row:
@@ -84,7 +86,7 @@ def voorbeeld_uit_pdf(path: str | Path) -> str:
                         tekst.casefold() in _HEADER_LINE_2
                     delen.append(f"{x:.0f}:" + (tekst if bekend else _maskeer(tekst)))
                     continue
-                if i > kop_i >= 0:
+                if i > kop_i and kolommen:
                     kolom = "?"
                     for cx, naam in kolommen:
                         if cx <= x + _X_TOL:

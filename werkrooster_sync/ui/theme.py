@@ -235,7 +235,7 @@ QComboBox QAbstractItemView {{
 QCheckBox {{ spacing: 10px; background: transparent; }}
 QCheckBox::indicator {{
     width: 20px; height: 20px; border-radius: 5px;
-    border: 1px solid {BORDER}; background: {INPUT_BG};
+    border: 1px solid {TEXT_DIM}; background: {INPUT_BG};
 }}
 QCheckBox::indicator:checked {{
     background: {ACCENT}; border-color: {ACCENT}; image: url("{_vink()}");

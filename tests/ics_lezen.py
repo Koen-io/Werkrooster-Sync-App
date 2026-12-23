@@ -1,4 +1,4 @@
-"""Parse the roster .ics file into :class:`Shift` objects."""
+"""Hulp voor de tests: lees een voorbeeldrooster (.ics) in als diensten."""
 from __future__ import annotations
 
 import html
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from icalendar import Calendar
 
-from .models import Shift
+from werkrooster_sync.core.models import Shift
 
 
 class IcsParseError(Exception):

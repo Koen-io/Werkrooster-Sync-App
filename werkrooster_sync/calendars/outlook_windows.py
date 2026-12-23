@@ -6,6 +6,7 @@ does the syncing.
 """
 from __future__ import annotations
 
+import re
 import sys
 from datetime import datetime, timedelta
 
@@ -14,6 +15,17 @@ from .base import AgendaItem, CalendarBackend, CalendarError
 
 OL_APPOINTMENT_ITEM = 1
 OL_FOLDER_CALENDAR = 9
+
+
+def _uitleg(exc: Exception) -> str:
+    """De zin die Outlook zelf meegeeft; de kale fout staat vol codes."""
+    info = getattr(exc, "excepinfo", None)
+    zin = str(info[2]).strip() if info and len(info) > 2 and info[2] else ""
+    if zin:
+        # Tussen aanhalingstekens: het logboek haalt dat stuk eruit, want er kan
+        # een agendanaam of mailadres in staan.
+        return "Outlook zegt: “" + re.sub("[“”\"]", "", zin) + "”"
+    return "Kijk of Outlook openstaat en probeer het opnieuw."
 
 
 def _com():
@@ -121,7 +133,7 @@ class OutlookBackend(CalendarBackend):
         except CalendarError:
             raise
         except Exception as exc:
-            raise CalendarError(f"Outlook weigert het item: {exc}") from exc
+            raise CalendarError(f"Outlook weigert het item. {_uitleg(exc)}") from exc
 
     # ------------------------------------------------------------------
     # Version 2: complete items, addressed by Outlook's own ids
@@ -229,7 +241,7 @@ class OutlookBackend(CalendarBackend):
         except CalendarError:
             raise
         except Exception as exc:
-            raise CalendarError(f"Kan agenda-items niet lezen uit Outlook: {exc}") from exc
+            raise CalendarError(f"Kan agenda-items niet lezen uit Outlook. {_uitleg(exc)}") from exc
         return result
 
     @staticmethod
@@ -279,7 +291,7 @@ class OutlookBackend(CalendarBackend):
             appt.Save()
             return str(appt.EntryID)
         except Exception as exc:
-            raise CalendarError(f"Outlook weigert het item: {exc}") from exc
+            raise CalendarError(f"Outlook weigert het item. {_uitleg(exc)}") from exc
 
     def _item(self, outlook, key: str, native_id: str):
         store_id = key.partition(self._KEY_SEP)[0] if key else ""
@@ -302,7 +314,7 @@ class OutlookBackend(CalendarBackend):
             appt.Body = item.notes  # last: carries the marker
             appt.Save()
         except Exception as exc:
-            raise CalendarError(f"Outlook weigert de wijziging: {exc}") from exc
+            raise CalendarError(f"Outlook weigert de wijziging. {_uitleg(exc)}") from exc
 
     def delete_item(self, name: str, key: str, native_id: str) -> None:
         outlook = _com()
@@ -310,4 +322,4 @@ class OutlookBackend(CalendarBackend):
         try:
             appt.Delete()
         except Exception as exc:
-            raise CalendarError(f"Verwijderen uit Outlook mislukt: {exc}") from exc
+            raise CalendarError(f"Verwijderen uit Outlook mislukt. {_uitleg(exc)}") from exc

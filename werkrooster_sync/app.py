@@ -54,7 +54,7 @@ def main() -> int:
     from .core import logbook
     from .version import __version__
 
-    def tell_user(message: str) -> None:
+    def tell_user(_message: str) -> None:
         from PySide6.QtWidgets import QMessageBox
 
         QMessageBox.warning(
@@ -63,14 +63,14 @@ def main() -> int:
             "Er ging iets onverwachts mis. Aan je agenda is door deze fout "
             "niets veranderd dat de app niet heeft gemeld.\n\n"
             "De fout is genoteerd in het logboek. Via Feedback kun je het "
-            f"logboek meesturen.\n\n({message})",
+            "logboek meesturen.",
         )
 
     logbook.setup(on_crash=tell_user)
     logbook.log.info("Start versie %s op %s", __version__, sys.platform)
 
     # Het meegeleverde lettertype laden voordat er een venster gebouwd wordt.
-    from .core.updater import cleanup_old_binary
+    from .core.updater import VERPLAATS_UITLEG, cleanup_old_binary, op_tijdelijke_plek
     from .ui import theme
 
     theme.laad_lettertype()
@@ -103,6 +103,11 @@ def main() -> int:
         window.activateWindow()
         if splash:
             splash.finish(window)
+        logbook.log.info("Venster open")  # hierop controleert de bouwstraat
+        if op_tijdelijke_plek():
+            from PySide6.QtWidgets import QMessageBox
+
+            QMessageBox.information(window, "Zet de app in Programma's", VERPLAATS_UITLEG)
         if pending_files:
             window.load_files(pending_files)
 

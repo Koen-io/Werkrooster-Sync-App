@@ -28,7 +28,7 @@
   td, th { text-align: left; padding: 1.8mm 2.5mm; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--dim); font-weight: 600; }
   .pil { display: inline-block; padding: 0 2.5mm; border-radius: 3mm; font-weight: 600; font-size: 9.5pt; white-space: nowrap; }
-  .nieuw { background: #8b96ff; color: #10131f; } .gew { background: #ffb340; color: #2a1a00; }
+  .nieuw { background: #8b96ff; color: #10131f; } .gew { border: 1.5px solid #8b96ff; color: #4a55c8; }
   .weg { border: 1.5px solid #e5484d; color: #c4262c; } .al { color: var(--dim); }
   .zelf { border: 1.5px solid #ffb340; color: #a35c00; }
 </style>
@@ -82,7 +82,7 @@
   <table>
     <tr><th>Label</th><th>Wat het betekent</th></tr>
     <tr><td><span class="pil nieuw">+ Nieuw</span></td><td>Deze dienst komt erbij.</td></tr>
-    <tr><td><span class="pil gew">Gewijzigd</span></td><td>De dienst stond er al, maar de tijd of inhoud is veranderd. Hij wordt aangepast.</td></tr>
+    <tr><td><span class="pil gew">Gewijzigd</span></td><td>De dienst stond er al, maar de tijd of inhoud is veranderd. Hij wordt aangepast; eronder staat wat het was.</td></tr>
     <tr><td><span class="pil weg">Wordt verwijderd</span></td><td>Staat in je agenda, maar niet meer in je rooster. Hij gaat eruit, maar alleen als je dat goedkeurt.</td></tr>
     <tr><td><span class="pil al">Staat er al</span></td><td>Niets veranderd; de app doet hier niets.</td></tr>
     <tr><td><span class="pil zelf">Zelf aangepast</span></td><td>Je hebt een dienst van de app zelf veranderd. De app vraagt wat je wilt.</td></tr>
@@ -96,7 +96,7 @@
   <h2><small>3 · Stap 2</small>Als de app je iets vraagt</h2>
   <p>Heb je een dienst van de app zelf aangepast, bijvoorbeeld een notitie toegevoegd of de tijd verschoven? Dan overschrijft de app dat niet zomaar. Bovenaan staat een geel blok met die dagen. Vink per dag aan wat het rooster mag vervangen, of kies in één keer <b>Alles vervangen</b> of <b>Alles laten staan</b>. Wat je niet aanvinkt, blijft zoals het is.</p>
   <img src="img/2b-controleren-keuzevraag.png" alt="">
-  <p>Klopt alles? Klik op de grote knop, bijvoorbeeld <b>Zet 7 wijzigingen in mijn agenda</b>. Klopt het niet, kies dan <b>Ander bestand kiezen</b>; er is dan nog niets veranderd.</p>
+  <p>Klopt alles? Klik op de grote knop, bijvoorbeeld <b>Zet 7 wijzigingen in mijn agenda</b>. Klopt het niet, kies dan <b>Ander bestand kiezen</b>; er is dan nog niets veranderd. Bedenk je je over een keuze? Klik boven de dagen op <b>Opnieuw kiezen</b>.</p>
 </section>
 
 <section>
@@ -111,15 +111,19 @@
 
 <section>
   <h2><small>5 · Instellingen</small>Je diensten</h2>
-  <p>Elke dienst krijgt een naam op basis van de begintijd. In het tabblad <b>Diensten</b> stel je de tijdvakken in. Standaard: Ochtend 05:00–12:00, Laat 12:00–20:00, Nacht 20:00–05:00. Een dienst die in geen enkel vak begint, heet “Dienst”.</p>
+  <p>Elke dienst krijgt een naam op basis van de begintijd. In het tabblad <b>Diensten</b> vul je per soort één tijd in: vanaf welke begintijd die naam geldt. Hij loopt door tot de volgende soort begint. Standaard: Ochtend vanaf 05:00, Laat vanaf 12:00, Nacht vanaf 20:00.</p>
+  <div class="tip"><b>Vul de vroegste begintijd in, niet je diensttijden.</b> Zet je Ochtend op 07:00, dan heet een dienst die om 06:30 begint “Nacht”. Onder de lijst zie je meteen hoe diensten gaan heten.</div>
   <img src="img/10-instellingen-1.png" alt="">
   <p>Bovenaan Instellingen zie je in welke agenda je rooster komt. Met <b>Andere agenda</b> kies je een andere.</p>
   <ul>
     <li>Pas de naam aan, bijvoorbeeld “Vroege” in plaats van “Ochtend”.</li>
-    <li>Werk je met andere tijden? Voeg een soort toe, bijvoorbeeld <b>Dagdienst</b> van 07:00 tot 09:00. De vakken mogen niet overlappen; de balk bovenaan laat zien hoe de dag is verdeeld.</li>
+    <li>Werk je met andere tijden? Voeg een soort toe, bijvoorbeeld <b>Dagdienst</b> vanaf 09:00. De balk bovenaan laat zien hoe de dag is verdeeld.</li>
   </ul>
+  <h3>Instellingen door de war? Terug naar het begin</h3>
+  <p>Klik linksonder op <b>Standaardinstellingen</b>. Tijden, namen, herinneringen en woorden gaan terug naar hoe ze in het begin waren. Ook soorten die je zelf toevoegde en codes die je de app leerde gaan weg. Je gekozen agenda blijft staan. Je ziet eerst het resultaat; pas met <b>Opslaan</b> wordt het echt.</p>
+  <p>Je agenda verandert pas als je rooster er opnieuw door gaat. Daarom vraagt de app na het opslaan of hij je laatste rooster opnieuw zal doorlopen. Kies <b>Ja, laat zien</b> en kijk na wat er verandert.</p>
   <h3>Namen &amp; herinneringen</h3>
-  <p>Per soort dienst kies je de naam in je agenda, of hij als blok op de echte tijden staat of als hele-dag-item, en of je een herinnering wilt.</p>
+  <p>Per soort dienst kies je de naam in je agenda, of hij als blok op de echte tijden staat of als hele-dag-item, en of je een herinnering wilt. Een andere herinnering geldt ook voor diensten die al in je agenda staan, zodra je het rooster opnieuw doorloopt. Bij een hele-dag-item kies je tussen de avond ervoor om 20:00 en de dag ervoor om 12:00.</p>
   <p>Verandert een dag in je rooster van soort, bijvoorbeeld van Vrij naar Ochtend, dan krijgt hij de herinnering van de nieuwe soort. Blijft het dezelfde soort dienst, dan blijft een herinnering die je zelf hebt aangepast staan. Op de Mac kan de app een herinnering niet weghalen: een dienst die Vrij wordt, houdt daar zijn melding.</p>
   <h3>Herkenning</h3>
   <p>Hier staan de woorden waaraan de app vrije dagen, verlof en afspraken herkent. Je kunt ze aanvullen, bijvoorbeeld met een code die bij jouw eenheid anders heet.</p>
@@ -161,6 +165,8 @@
   <p>Dat is nodig om diensten in je agenda te zetten. Klik op <b>Sta toe</b>. Heb je eerder “Niet toestaan” gekozen: ga naar <b>Systeeminstellingen → Privacy en beveiliging → Automatisering</b> (of <b>Agenda’s</b>) en zet Werkrooster Sync aan.</p>
   <h3>De Mac zegt dat de app van een onbekende ontwikkelaar is</h3>
   <p>De app heeft geen betaald Apple-certificaat. Probeer de app één keer te openen en klik de melding weg. Ga dan naar <b>Systeeminstellingen → Privacy en beveiliging</b>, scrol naar beneden en klik bij Werkrooster Sync op <b>Open toch</b>. Dat hoeft maar één keer.</p>
+  <h3>Zet de app op de Mac in Programma’s</h3>
+  <p>Sleep <b>Werkrooster Sync</b> na het downloaden naar je map <b>Programma’s</b> en open hem daar. Vanuit Downloads draait de Mac hem vanaf een tijdelijke plek; bijwerken lukt dan niet. De app waarschuwt je als dat zo is.</p>
   <h3>Windows waarschuwt bij het starten</h3>
   <p>Ook hier is er geen betaald certificaat. Klik op <b>Meer informatie</b> en dan <b>Toch uitvoeren</b>.</p>
   <h3>Verdwijnen mijn eigen afspraken?</h3>

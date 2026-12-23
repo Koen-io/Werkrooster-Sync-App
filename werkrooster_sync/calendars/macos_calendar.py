@@ -107,6 +107,8 @@ class MacCalendarBackend(CalendarBackend):
     id = "apple_calendar"
     label = "Apple Agenda (macOS)"
 
+    kan_herinnering_weghalen = False  # gemeten op macOS 27, zie _alarm_script
+
     def is_available(self) -> bool:
         return sys.platform == "darwin"
 
@@ -235,7 +237,7 @@ class MacCalendarBackend(CalendarBackend):
             "  end tell\n"
             "end tell\n"
             "return out",
-            timeout=300,
+            timeout=900,  # een volle agenda kost enkele seconden per item
         )
 
         def moment(text: str) -> datetime:
@@ -273,8 +275,12 @@ class MacCalendarBackend(CalendarBackend):
             props.append(f'description:"{_esc(item.notes)}"')
         alarm = ""
         if item.reminder_minutes is not None:
-            alarm = ("    tell e to make new display alarm at end with properties "
-                     f"{{trigger interval:-{abs(int(item.reminder_minutes))}}}\n")
+            # In een try: een agenda die geen herinnering toelaat, mag het
+            # item zelf niet laten mislukken (het staat er dan al).
+            alarm = ("    try\n"
+                     "      tell e to make new display alarm at end with properties "
+                     f"{{trigger interval:-{abs(int(item.reminder_minutes))}}}\n"
+                     "    end try\n")
         end = _eind_voor_agenda(item)
         uid = _run(
             _date_decl("d1", item.start) + _date_decl("d2", end)

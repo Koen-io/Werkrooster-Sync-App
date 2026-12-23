@@ -58,6 +58,8 @@ class CalendarBackend(ABC):
     #: export-style backends: duplicate checking and removal then have to
     #: happen in the receiving calendar app.
     can_inspect_calendar: bool = True
+    #: Of een herinnering van een bestaand item weg te halen is.
+    kan_herinnering_weghalen: bool = True
 
     # ------------------------------------------------------------------
     # Version 2: complete items, addressed by the calendar's own ids.

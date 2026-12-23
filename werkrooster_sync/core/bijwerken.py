@@ -97,6 +97,8 @@ class Gewenst:
     location: str = ""
     #: Wanneer het rooster gemaakt is (jjjjmmdduumm), "" als dat onbekend is.
     gegenereerd: str = ""
+    #: Soort in de instellingen ("ochtend", eigen id), voor de herinnering.
+    sleutel: str = ""
 
     @property
     def inhoud(self) -> str:
@@ -112,7 +114,8 @@ class Gewenst:
         delen = [list(voor), eigen, list(na)]
         return "\n\n".join("\n".join(d) for d in delen if d)
 
-    def als_item(self, eigenaar: str, bestaand: "AgendaItem | None" = None) -> AgendaItem:
+    def als_item(self, eigenaar: str, bestaand: "AgendaItem | None" = None,
+                 herinnering_van_app: bool = False) -> AgendaItem:
         voor, na = ([], [])
         if bestaand is not None:
             voor, na = Gelezen.van(bestaand).eigen_tekst
@@ -130,6 +133,7 @@ class Gewenst:
             reminder_minutes=(
                 bestaand.reminder_minutes
                 if bestaand and bestaand.reminder_minutes is not None
+                and not herinnering_van_app
                 and _soortnaam(bestaand.title) == _soortnaam(self.titel)
                 else self.reminder_minutes),
         )
@@ -143,6 +147,7 @@ def gewenst_uit(shift: Shift, gegenereerd: datetime | None = None) -> Gewenst:
         blok=_regels(shift.description), concept=shift.is_concept,
         reminder_minutes=shift.reminder_minutes, location=shift.location,
         gegenereerd=f"{gegenereerd:%Y%m%d%H%M}" if gegenereerd else "",
+        sleutel=shift.sleutel,
     )
 
 
@@ -435,12 +440,47 @@ def _zichtbaar(shifts: list[Shift], s: Settings) -> list[Shift]:
     return uit
 
 
+def _afdruk_dag(shifts: list[Shift], met_vrij: bool, met_tijden: bool) -> str:
+    def tekst(x: Shift) -> str:
+        if met_tijden:
+            return x.description
+        return "\n".join(r for r in x.description.split("\n")
+                         if not r.startswith("Diensttijden: "))
+    raw = "\x1e".join(sorted(
+        f"{x.original_summary}\x1f{x.info}\x1f{tekst(x)}" for x in shifts
+        if met_vrij or x.original_summary != "Vrij" or x.info or x.description))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+
+
 def _dag_inhoud(shifts: list[Shift]) -> str:
     """Vingerafdruk van wat het rooster zelf over een dag zegt, los van de
-    instellingen (namen, wat je wel en niet wilt zien)."""
-    raw = "\x1e".join(sorted(
-        f"{x.original_summary}\x1f{x.info}\x1f{x.description}" for x in shifts))
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+    instellingen (namen, weergave, wat je wel en niet wilt zien). Een kale
+    "Vrij" en de regel "Diensttijden:" zet de app er zelf bij; die tellen dus
+    niet mee."""
+    return _afdruk_dag(shifts, False, False)
+
+
+def _met_nieuwe_afdruk(bekend: dict | None, shifts: list[Shift], nieuw: str) -> dict | None:
+    """Tot en met 2.4.0 telden "Vrij" en "Diensttijden:" wel mee. Zo'n oude
+    vingerafdruk van dezelfde dag is geen "andere inhoud"."""
+    oud = {_afdruk_dag(shifts, v, t) for v in (True, False) for t in (True, False)}
+    return {**bekend, "inhoud": nieuw} if bekend and bekend.get("inhoud") in oud else bekend
+
+
+#: In beheer.json: deze herinnering heeft de gebruiker zelf gezet.
+HERINNERING_EIGEN = "eigen"
+
+
+def _herinnering_van_app(e: "Gelezen", g: Gewenst, bekend: dict | None, s: Settings) -> bool:
+    """Heeft de app de herinnering van dit item gezet? Dan volgt hij de
+    instellingen. Weet de app het van dit item niet (gemaakt vóór 2.5.0), dan
+    telt een waarde die ooit in de instellingen stond als van de app."""
+    nu = e.item.reminder_minutes
+    onthouden = (bekend or {}).get("herinnering") or {}
+    if e.inhoud in onthouden:
+        return onthouden[e.inhoud] == nu
+    return (nu in s.eerdere_herinneringen.get(g.sleutel, [])
+            or nu is not None and nu == s.reminder_for(g.sleutel))
 
 
 def _basis(titel: str) -> str:
@@ -514,6 +554,7 @@ def maak_plan(roster: Roster, shifts: list[Shift], backend: CalendarBackend,
     bekend = beheer.agenda(plan.beheer_sleutel)
     oude_bevestigd = keuzes.oude_items_zijn_van_mij or bool(bekend.get("oude_items_van_mij"))
     los_onbegrepen = None in roster.onbegrepen
+    blijvende_meldingen = 0
 
     for dag in dagen:
         ruw = per_dag.get(dag, [])
@@ -545,12 +586,21 @@ def maak_plan(roster: Roster, shifts: list[Shift], backend: CalendarBackend,
         # --- beheerde stand: de dag gelijktrekken -------------------------
         over_eigen = list(eigen)
         over_gewenst = []
+        dag_bekend = bekend["dagen"].get(f"{dag:%Y%m%d}")
         for g in gewenst:  # 1. wat al precies klopt blijft onaangeroerd
             treffer = next((e for e in over_eigen
                             if not e.aangepast and e.inhoud == g.inhoud
                             and e.concept == g.concept), None)
             if treffer:
                 over_eigen.remove(treffer)
+                wens = g.reminder_minutes
+                if (treffer.item.reminder_minutes != wens
+                        and _herinnering_van_app(treffer, g, dag_bekend, settings)):
+                    if wens is None and not backend.kan_herinnering_weghalen:
+                        blijvende_meldingen += 1
+                    else:  # alleen de herinnering is anders ingesteld
+                        dp.stappen.append(Stap("werk_bij", treffer.item, replace(
+                            treffer.item, reminder_minutes=wens)))
             else:
                 over_gewenst.append(g)
 
@@ -594,7 +644,8 @@ def maak_plan(roster: Roster, shifts: list[Shift], backend: CalendarBackend,
             # eigen notities en herinnering blijven staan. Bij meer zou de
             # app moeten raden welk item bij welke dienst hoort.
             e, g = over_eigen[0], over_gewenst[0]
-            dp.stappen.append(Stap("werk_bij", e.item, g.als_item(plan.eigenaar, e.item)))
+            dp.stappen.append(Stap("werk_bij", e.item, g.als_item(
+                plan.eigenaar, e.item, _herinnering_van_app(e, g, dag_bekend, settings))))
         else:
             gaat_weg = over_eigen
             dp.stappen += [Stap("verwijder", e.item) for e in over_eigen]
@@ -625,7 +676,7 @@ def maak_plan(roster: Roster, shifts: list[Shift], backend: CalendarBackend,
                 dp.uitkomst, dp.keuze_nodig = ZELF_AANGEPAST, True
                 dp.reden = ("een item dat vervangen wordt heeft een locatie van "
                             "jezelf; die zou verloren gaan")
-        oordeel = _oordeel(_hoogste(bekend["dagen"].get(f"{dag:%Y%m%d}"), eigen),
+        oordeel = _oordeel(_hoogste(_met_nieuwe_afdruk(dag_bekend, ruw, dp.dag_inhoud), eigen),
                            plan.definitief, plan.gegenereerd, dp.dag_inhoud)
         if oordeel == OUDER_ROOSTER:
             dp.behoud_rang = True
@@ -636,6 +687,10 @@ def maak_plan(roster: Roster, shifts: list[Shift], backend: CalendarBackend,
             dp.uitkomst, dp.keuze_nodig = ANDERE_INHOUD, True
             dp.reden = ("er is al een rooster met dezelfde datum maar een andere "
                         "inhoud verwerkt")
+    if blijvende_meldingen:
+        plan.meldingen.append(
+            f"Bij {blijvende_meldingen} item(s) blijft de oude herinnering staan: je "
+            "agenda laat de app een herinnering niet weghalen. Dat kun je daar zelf doen.")
     return plan
 
 
@@ -815,6 +870,39 @@ def _omgekeerd(stap: Stap, native_id: str) -> Stap:
     return Stap("voeg_toe", None, AgendaItem(**{**asdict(stap.voor), "native_id": ""}))
 
 
+def _zoek_half_toegevoegd(backend: CalendarBackend, plan: Plan, stap: Stap,
+                          bekend: set[str]) -> str:
+    """Een toevoeging mislukte. Heeft de agenda het item toch gemaakt? Geef dan
+    het nummer, zodat het weer weg kan."""
+    try:
+        d = stap.na.start
+        nu = _lees(backend, plan.agenda, plan.agenda_nummer, d, d + timedelta(minutes=1))
+    except CalendarError:
+        return ""
+    doel = Gelezen.van(stap.na)
+    return next((g.item.native_id for g in nu if g.versie == 2 and g.eigenaar == doel.eigenaar
+                 and g.inhoud == doel.inhoud and g.item.native_id not in bekend), "")
+
+
+def _onthoud_herinneringen(gelezen: list[Gelezen], plan: Plan, dp: DagPlan,
+                          kan_weghalen: bool = True) -> dict:
+    """Welke herinnering hoort bij welk item, en is die van de app of van de
+    gebruiker? Zo volgt later alleen de eerste de instellingen."""
+    geschreven = {Gelezen.van(s.na).inhoud: s.na.reminder_minutes for s in dp.stappen if s.na}
+    wens = {g.inhoud: g.reminder_minutes for g in dp.gewenst}
+    uit = {}
+    for e in _eigen_items(gelezen, plan.eigenaar, dp.dag):
+        nu, gewild = e.item.reminder_minutes, wens.get(e.inhoud)
+        if nu == gewild:
+            uit[e.inhoud] = nu
+        elif gewild is None and not kan_weghalen:
+            continue  # de Mac laat hem staan: dat zegt niet dat de gebruiker hem koos
+        elif geschreven.get(e.inhoud, HERINNERING_EIGEN) != gewild:
+            uit[e.inhoud] = HERINNERING_EIGEN
+        # anders: net geschreven maar (nog) niet teruggezien; niets onthouden
+    return uit
+
+
 def _dag_klopt(gelezen: list[Gelezen], plan: Plan, dp: DagPlan) -> bool:
     eigen = _eigen_items(gelezen, plan.eigenaar, dp.dag)
     if plan.alleen_toevoegen:
@@ -831,11 +919,17 @@ def _dag_klopt(gelezen: list[Gelezen], plan: Plan, dp: DagPlan) -> bool:
 HERLEES = (2.0, 4.0, 6.0)
 
 
-def _lees_na(backend: CalendarBackend, plan: Plan, dagen: list[DagPlan]) -> list[Gelezen]:
-    """Lees terug na het schrijven; klopt een dag nog niet, wacht en lees opnieuw."""
+def _lees_na(backend: CalendarBackend, plan: Plan, dagen: list[DagPlan],
+             alleen_deze: bool = False) -> list[Gelezen]:
+    """Lees terug na het schrijven; klopt een dag nog niet, wacht en lees opnieuw.
+    Met *alleen_deze* wordt niet de hele periode gelezen maar alleen die dagen."""
+    van, tot = plan.bereik
+    if alleen_deze:
+        van = datetime.combine(min(d.dag for d in dagen), datetime.min.time())
+        tot = datetime.combine(max(d.dag for d in dagen), datetime.min.time()) + timedelta(days=1)
     for wacht in (0, *HERLEES):
         time.sleep(wacht)
-        gelezen = _lees(backend, plan.agenda, plan.agenda_nummer, *plan.bereik)
+        gelezen = _lees(backend, plan.agenda, plan.agenda_nummer, van, tot)
         if all(_dag_klopt(gelezen, plan, d) for d in dagen):
             break
         log.warning("Teruglezen klopt nog niet (na %ss wachten)", wacht)
@@ -860,6 +954,8 @@ def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
     if not werk:
         return uit
 
+    if voortgang:
+        voortgang(0, 0, "Je agenda wordt nog één keer bekeken…")
     try:
         # Vlak voor het schrijven: staat alles er nog zoals op het controlescherm?
         nu = _lees(backend, plan.agenda, plan.agenda_nummer, *plan.bereik)
@@ -910,6 +1006,11 @@ def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
                     # Een agenda zet titel, tijd en notitie los: de mislukte
                     # stap kan half gelukt zijn. Die dus ook terugzetten.
                     gedaan.append((stap, stap.na.native_id, journaal.n))
+                elif stap.actie == "voeg_toe" and (nummer := _zoek_half_toegevoegd(
+                        backend, plan, stap, set(per_nummer) | {n for _, n, _ in gedaan})):
+                    # Het item staat er toch (de agenda gaf te laat antwoord).
+                    gedaan.append((stap, nummer, journaal.n))
+                    journaal.schrijf({"fase": "klaar", "n": journaal.n, "nummer": nummer})
                 else:
                     journaal.schrijf({"fase": "mislukt", "n": journaal.n})
                 terug = _zet_terug(backend, plan, gedaan, journaal)
@@ -924,7 +1025,7 @@ def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
                 # Eerste dag: geeft de agenda terug wat de app schreef? Zo
                 # niet, dan stoppen vóór er meer dagen geraakt worden.
                 try:
-                    proef = _lees_na(backend, plan, [dp])
+                    proef = _lees_na(backend, plan, [dp], alleen_deze=True)
                 except CalendarError as exc:
                     uit.fouten.append(f"Controle na de eerste dag mislukt: {exc}")
                     proef = None
@@ -944,6 +1045,8 @@ def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
                 uit.verwijderd += stap.actie == "verwijder"
 
         # Terugkijken: een dag telt pas als de agenda echt gelijk is aan het rooster.
+        if voortgang:
+            voortgang(0, 0, "Even nakijken of alles goed staat…")
         try:
             na = _lees_na(backend, plan, gedaan_dagen)
         except CalendarError as exc:
@@ -967,12 +1070,14 @@ def voer_uit(plan: Plan, backend: CalendarBackend, beheer: Beheer,
             if plan.alleen_toevoegen:
                 continue
             oud = dagen.get(f"{dp.dag:%Y%m%d}")
+            her = _onthoud_herinneringen(na, plan, dp, backend.kan_herinnering_weghalen)
             if oud and (dp.behoud_rang or _oordeel(oud, plan.definitief, plan.gegenereerd,
                                                    dp.dag_inhoud) == OUDER_ROOSTER):
-                dagen[f"{dp.dag:%Y%m%d}"] = {**oud, "inhoud": None}
+                dagen[f"{dp.dag:%Y%m%d}"] = {**oud, "inhoud": None, "herinnering": her}
             else:
                 d, g = _rang(plan.definitief, plan.gegenereerd)
-                dagen[f"{dp.dag:%Y%m%d}"] = {"def": d, "gen": g, "inhoud": dp.dag_inhoud}
+                dagen[f"{dp.dag:%Y%m%d}"] = {"def": d, "gen": g, "inhoud": dp.dag_inhoud,
+                                               "herinnering": her}
         try:
             beheer.bewaar()
         except OSError as exc:
@@ -1037,7 +1142,7 @@ def _lees_journaal() -> list[dict]:
     return regels if regels and regels[0].get("fase") == "begin" else []
 
 
-def maak_ongedaan(backend: CalendarBackend, beheer: Beheer) -> Ongedaan:
+def maak_ongedaan(backend: CalendarBackend, beheer: Beheer, voortgang=None) -> Ongedaan:
     """Draai de laatste bijwerking terug, stap voor stap in omgekeerde volgorde."""
     uit = Ongedaan()
     regels = _lees_journaal()
@@ -1065,15 +1170,17 @@ def maak_ongedaan(backend: CalendarBackend, beheer: Beheer) -> Ongedaan:
         bereiken = [r["bereik"] for r in regels if r.get("bereik")]
         van = min(datetime.fromisoformat(b[0]) for b in bereiken)
         tot = max(datetime.fromisoformat(b[1]) for b in bereiken)
-        nu = {g.item.native_id: g for g in _lees(backend, agenda, nummer, van, tot)}
-    except (CalendarError, KeyError, ValueError) as exc:
-        uit.fouten.append(f"Kan de agenda niet lezen: {exc}")
+    except (KeyError, ValueError):
+        log.exception("Journaal onbruikbaar")
+        uit.fouten.append("De app kan de aantekeningen van de laatste bijwerking niet lezen.")
         return uit
 
     def zelfde(g: Gelezen, verwacht: AgendaItem) -> bool:
         v = Gelezen.van(verwacht)
         if (g.item.location or "").strip() != (verwacht.location or "").strip():
             return False
+        # Een andere herinnering telt niet mee: sommige agenda's zetten er zelf een bij,
+        # en dan zou ongedaan maken nooit meer iets doen.
         return (g.item.title.strip() == verwacht.title.strip()
                 and _tijd_sleutel(g.item.start, g.item.end, g.item.all_day)
                 == _tijd_sleutel(verwacht.start, verwacht.end, verwacht.all_day)
@@ -1088,11 +1195,42 @@ def maak_ongedaan(backend: CalendarBackend, beheer: Beheer) -> Ongedaan:
             fh.flush()
             os.fsync(fh.fileno())
 
+    def zoek(r: dict) -> Gelezen | None:
+        """Het item zoals de app het achterliet; None als het er niet (meer) is."""
+        na = _item_uit(r["na"])
+        staat = nu.get(r.get("nummer") or (na.native_id if r["actie"] == "werk_bij" else ""))
+        if staat is None and "nummer" not in r and r["actie"] == "voeg_toe":
+            staat = next((g for g in nu.values() if zelfde(g, na)), None)
+        return staat
+
+    # Net als na het schrijven kan iCloud nog even de oude versie tonen; dan
+    # lijkt een item ten onrechte "zelf veranderd". Dus wachten en opnieuw kijken.
+    # Alleen de laatste stap per item: eerdere zijn door een latere overschreven.
+    laatste = {r.get("nummer") or n: r for n, r in sorted(stappen.items())
+               if n not in al_terug and r["actie"] != "verwijder"}
+    try:
+        for wacht in (0, *HERLEES):
+            time.sleep(wacht)
+            if voortgang:
+                voortgang(0, 0, "Je agenda wordt bekeken…")
+            nu = {g.item.native_id: g for g in _lees(backend, agenda, nummer, van, tot)}
+            if all((g := zoek(r)) is None or zelfde(g, _item_uit(r["na"]))
+                   for r in laatste.values()):
+                break
+    except CalendarError as exc:
+        uit.fouten.append(f"Kan de agenda niet lezen: {exc}")
+        return uit
+
     teruggezet_ids: set[str] = set()
+    te_doen = len([n for n in stappen if n not in al_terug])
+    bezig = 0
     for n in sorted(stappen, reverse=True):
         if n in al_terug:
             continue
         r = stappen[n]
+        bezig += 1
+        if voortgang:
+            voortgang(bezig, te_doen, "")
         voor, na = _item_uit(r["voor"]), _item_uit(r["na"])
         try:
             if r["actie"] == "verwijder":
@@ -1115,9 +1253,7 @@ def maak_ongedaan(backend: CalendarBackend, beheer: Beheer) -> Ongedaan:
                         al_terug.add(m)
                 continue
             # toegevoegd of bijgewerkt: zoek het item zoals de app het achterliet
-            staat = nu.get(r.get("nummer") or (na.native_id if r["actie"] == "werk_bij" else ""))
-            if staat is None and "nummer" not in r and r["actie"] == "voeg_toe":
-                staat = next((g for g in nu.values() if zelfde(g, na)), None)
+            staat = zoek(r)
             if staat is None:
                 gedaan(n)  # stap is nooit uitgevoerd, of het item is al weg
                 continue
@@ -1135,7 +1271,10 @@ def maak_ongedaan(backend: CalendarBackend, beheer: Beheer) -> Ongedaan:
             gedaan(n)
         except CalendarError as exc:
             uit.fouten.append(str(exc))
-    if not uit.fouten:
+    if uit.blijft_staan and not uit.hersteld:
+        # Niets teruggezet: bewaar de aantekeningen, dan kan het later opnieuw.
+        log.info("Ongedaan maken: niets hersteld, journaal blijft staan")
+    elif not uit.fouten:
         if kop.get("beheer_voor") is None:
             beheer.data["agendas"].pop(kop["sleutel"], None)
         else:

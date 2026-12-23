@@ -137,7 +137,8 @@ def check_for_update(platform: str | None = None) -> UpdateInfo | None:
         with urllib.request.urlopen(req, timeout=_TIMEOUT, context=_ssl_context()) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
-        raise UpdateError(f"Kan niet controleren op updates: {exc}") from exc
+        raise UpdateError("Zoeken naar een update is niet gelukt. Controleer je "
+                          "internetverbinding en probeer het later opnieuw.") from exc
 
     tag = str(data.get("tag_name", "")).lstrip("v")
     if not tag or not is_newer(tag, current_version()):
@@ -220,7 +221,8 @@ def download(update: UpdateInfo, progress=None) -> Path:
                     progress(done, total)
     except Exception as exc:
         shutil.rmtree(dest.parent, ignore_errors=True)
-        raise UpdateError(f"Download mislukt: {exc}") from exc
+        raise UpdateError("De update kon niet worden opgehaald. Controleer je "
+                          "internetverbinding en probeer het opnieuw.") from exc
     if done != update.asset_size or sha.hexdigest() != update.asset_sha256:
         shutil.rmtree(dest.parent, ignore_errors=True)
         raise UpdateError(
@@ -241,6 +243,19 @@ def cleanup_old_binary() -> None:
                 leftover.unlink()
         except OSError:
             pass
+
+
+#: Uitleg bij een Mac-app die vanuit Downloads draait.
+VERPLAATS_UITLEG = (
+    "Je hebt de app geopend vanuit je map Downloads. macOS draait hem dan vanaf een "
+    "tijdelijke plek en hij kan zichzelf niet bijwerken.\n\nSluit de app, sleep "
+    "“Werkrooster Sync” in Finder naar je map Programma's en open hem daar.")
+
+
+def op_tijdelijke_plek() -> bool:
+    """macOS start een net gedownloade app vanaf een verborgen kopie waarin
+    niets te schrijven valt ("App Translocation")."""
+    return sys.platform == "darwin" and "/AppTranslocation/" in str(Path(sys.executable).resolve())
 
 
 def install_and_restart(update: UpdateInfo, downloaded: Path) -> None:
@@ -276,7 +291,7 @@ def _install_macos(zip_path: Path) -> None:
         if new_app.is_symlink():
             raise UpdateError("De update is geen echte app. Er is niets geïnstalleerd.")
     except (subprocess.CalledProcessError, StopIteration) as exc:
-        raise UpdateError(f"Uitpakken van de update mislukt: {exc}") from exc
+        raise UpdateError("De update kon niet worden uitgepakt. Er is niets geïnstalleerd.") from exc
     if not any((new_app / "Contents" / "MacOS").glob("*")):
         raise UpdateError("De update bevat geen werkende app. Er is niets geïnstalleerd.")
 
@@ -299,7 +314,8 @@ def _swap_macos_app(new_app: Path, app_bundle: Path, backup: Path) -> None:
     try:
         shutil.move(str(app_bundle), str(backup))
     except OSError as exc:
-        raise UpdateError(f"Installeren mislukt (geen schrijfrechten?): {exc}") from exc
+        raise UpdateError("De app mag zichzelf hier niet vervangen. Zet hem in je map "
+                          "Programma's en probeer het opnieuw.") from exc
     try:
         shutil.move(str(new_app), str(app_bundle))
     except OSError as exc:
@@ -312,7 +328,7 @@ def _swap_macos_app(new_app: Path, app_bundle: Path, backup: Path) -> None:
                 f"versie staat in {backup}. Download de app opnieuw via {RELEASES_PAGE}"
             ) from exc
         raise UpdateError(
-            f"Installeren mislukt; de vorige versie is teruggezet. ({exc})"
+            "Installeren mislukt; de vorige versie is teruggezet."
         ) from exc
 
 
@@ -348,8 +364,8 @@ def _swap_windows_exe(exe_path: Path, current: Path) -> None:
         except OSError:
             pass
         raise UpdateError(
-            f"Installeren mislukt: {exc}. Download eventueel handmatig via "
-            f"{RELEASES_PAGE}"
+            "De app kon zichzelf niet vervangen. Sluit andere vensters van de app en "
+            f"probeer het opnieuw, of download hem via {RELEASES_PAGE}"
         ) from exc
 
 

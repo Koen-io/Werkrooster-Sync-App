@@ -35,7 +35,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from .ics_parser import IcsParseError
 from .models import Shift
 from .settings import Settings
 
@@ -70,7 +69,7 @@ _SKIP_MARKERS = (
 )
 
 
-class PdfParseError(IcsParseError):
+class PdfParseError(Exception):
     """Raised when the PDF cannot be read as a roster."""
 
 
@@ -78,7 +77,8 @@ def _extract_lines(reader) -> tuple[list[str], bool]:
     try:
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
     except Exception as exc:
-        raise PdfParseError(f"Kan PDF niet lezen: {exc}") from exc
+        raise PdfParseError("Het bestand is beschadigd, beveiligd of geen echte pdf. "
+                            "Haal het opnieuw uit BVCM.") from exc
 
     if not text.strip():
         raise PdfParseError(
@@ -513,6 +513,8 @@ def _plak_nachtdiensten(dagen: dict[date, list[_Dienst]], roster: Roster,
         ma, mb = _TOT_MIDDERNACHT_RE.match(a.soort), _VANAF_MIDDERNACHT_RE.match(b.soort)
         if not (ma and mb and ma.group(1) == mb.group(1)):
             continue
+        if mb.group(2).replace(".", ":") in ("24:00", "00:00"):
+            continue  # "00:00-24:00" is een hele dag, niet de rest van een nacht
         # Only work shifts: no [Rust], verlof or appointment blocks.
         if _keyword_category(a.soort, keywords) in ("negeren", "vrij", "afspraak"):
             continue
@@ -633,7 +635,8 @@ def read_roster(path: str | Path, settings: Settings | None = None) -> Roster:
     except PdfParseError:
         raise
     except Exception as exc:
-        raise PdfParseError(f"Kan PDF niet lezen: {exc}") from exc
+        raise PdfParseError("Het bestand is beschadigd, beveiligd of geen echte pdf. "
+                            "Haal het opnieuw uit BVCM.") from exc
     return Roster(
         shifts=_parse_lines(lines, is_concept, settings),
         is_concept=is_concept,

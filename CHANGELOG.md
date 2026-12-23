@@ -1,5 +1,19 @@
 # Wijzigingen
 
+## v2.5.0
+- Nieuw: de knop "Standaardinstellingen" in Instellingen. Zijn je tijden of namen door de war, dan zet je alles in één keer terug naar hoe het in het begin was. Je gekozen agenda blijft staan. Je ziet eerst het resultaat; pas met Opslaan wordt het echt.
+- Na het opslaan van andere instellingen biedt de app aan om je laatste rooster opnieuw te doorlopen. Zo klopt ook wat al in je agenda staat. Je ziet eerst wat er verandert.
+- Diensttijden instellen is makkelijker: je vult per soort nog maar één tijd in, "begint vanaf". Eronder zie je meteen hoe een dienst van bijvoorbeeld 06:30 gaat heten, en de app waarschuwt als een gewone dienst een vreemde naam krijgt. Had je tijden ingesteld waar een gat tussen zat, dan sluiten ze op elkaar aan zodra je er een verandert.
+- Verander je een herinnering in Instellingen, dan geldt die ook voor diensten die al in je agenda staan. Een herinnering die je zelf in je agenda hebt aangepast, blijft staan. Op de Mac kan de app een herinnering niet weghalen.
+- Een hele-dag-item geeft geen melding meer om elf uur 's avonds. Je kiest nu tussen de avond ervoor om 20:00 en de dag ervoor om 12:00.
+- Opgelost: de app kon stoppen als je een scherm sloot terwijl hij nog bezig was, bijvoorbeeld tijdens het ongedaan maken.
+- "Ongedaan maken" wacht nu ook op een trage iCloud-agenda, laat zien hoe ver hij is en kan opnieuw als het niet lukte.
+- Lees je een concept en een definitief rooster tegelijk in, dan komt per dag alleen het nieuwste in je agenda.
+- Op het controlescherm zie je bij een wijziging wat het was, staan taken er helemaal, en kun je een keuze terugdraaien.
+- Reageert je agenda niet, dan staat er een knop "Opnieuw proberen". Foutmeldingen zijn in gewoon Nederlands.
+- De schermen passen nu ook op een kleine laptop. Bedienen met het toetsenbord en met een schermlezer gaat beter.
+- Mac: open je de app vanuit Downloads, dan legt hij uit dat hij in Programma's hoort. Alleen daar kan hij zichzelf bijwerken.
+
 ## v2.4.0
 - Opgelost: de melding "na het schrijven klopte de dag niet" terwijl je agenda gewoon goed was bijgewerkt. Een agenda die met iCloud of Exchange meeloopt, liet een wijziging soms een paar tellen te laat zien. De app wacht nu even en kijkt opnieuw voordat hij iets meldt. Komt het toch nog voor, dan staat er in gewone woorden wat je kunt doen.
 - De herinnering gaat nu mee als een dag verandert. Wordt een vrije dag een dienst, dan krijgt die dienst zijn herinnering. Had je zelf een andere herinnering ingesteld en blijft het dezelfde soort dienst, dan blijft de jouwe staan. Had je de herinnering helemaal weggehaald, dan komt hij terug zodra die dag in het rooster verandert. Op de Mac laat Agenda een herinnering niet weghalen: een dienst die Vrij wordt, houdt daar zijn melding.

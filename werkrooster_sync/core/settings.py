@@ -288,7 +288,10 @@ def _schoon(key: str, waarde: Any, standaard: Any) -> Any:
                 if isinstance(d, dict) and all(isinstance(d.get(f, ""), str) for f in velden)
                 and d.get("id")]
         return goed if goed or not waarde else None  # alles kapot: standaard
-    if key == "known_keywords" and isinstance(waarde, list):
+    if key == "eerdere_herinneringen" and isinstance(waarde, dict):
+        return {str(k): [m for m in v if m is None or type(m) is int]
+                for k, v in waarde.items() if isinstance(v, list)}
+    if key in ("known_keywords", "laatste_roosters") and isinstance(waarde, list):
         return [k for k in waarde if isinstance(k, str)]
     if key == "rules" and isinstance(waarde, dict):
         rules = json.loads(json.dumps(DEFAULT_RULES))
@@ -341,6 +344,12 @@ class Settings:
     dienstsoorten: list[dict[str, str]] = field(
         default_factory=lambda: [dict(d) for d in DEFAULT_DIENSTSOORTEN]
     )
+    #: Per soort welke herinneringen hier eerder ingesteld stonden (None =
+    #: uit). Zo herkent de app zijn eigen oude herinnering in de agenda.
+    eerdere_herinneringen: dict[str, list] = field(default_factory=dict)
+    #: Waar de pdf's van de laatste bijwerking staan, om ze na een andere
+    #: instelling opnieuw aan te bieden. Alleen de plek, nooit de inhoud.
+    laatste_roosters: list[str] = field(default_factory=list)
 
     # ------------------------------------------------------------------
     # "sleutel" is de waarde van een ShiftType of het id van een eigen dienstsoort.
@@ -411,6 +420,8 @@ class Settings:
             "theme": self.theme,
             "known_keywords": self.known_keywords,
             "dienstsoorten": self.dienstsoorten,
+            "eerdere_herinneringen": self.eerdere_herinneringen,
+            "laatste_roosters": self.laatste_roosters,
         }
 
     @classmethod
@@ -460,8 +471,43 @@ class Settings:
         return s
 
     # ------------------------------------------------------------------
+    def werking(self) -> dict[str, Any]:
+        """Alles wat bepaalt hoe een dienst in de agenda komt. Twee keer
+        hetzelfde = de agenda hoeft niet opnieuw."""
+        d = self.to_dict()
+        for veld in ("backend_id", "calendar_name", "calendar_key", "theme", "known_keywords",
+                     "eerdere_herinneringen", "laatste_roosters", "reminders"):
+            d.pop(veld)
+        d["reminders"] = {k: self.reminder_for(k) for k in self.reminders}
+        return json.loads(json.dumps(d))
+
+    def standaard(self) -> "Settings":
+        """Alles terug naar de standaard. Alleen de gekozen agenda blijft, en
+        wat de app nodig heeft om zijn eigen oude herinneringen te herkennen."""
+        s = Settings()
+        for veld in ("backend_id", "calendar_name", "calendar_key", "theme",
+                     "laatste_roosters"):
+            setattr(s, veld, getattr(self, veld))
+        s.eerdere_herinneringen = json.loads(json.dumps(self.eerdere_herinneringen))
+        return s
+
+    def _onthoud_oude_herinneringen(self, p: Path) -> None:
+        """Verandert een herinnering, bewaar dan wat er tot nu toe stond."""
+        try:
+            oud = _schoon("reminders", json.loads(p.read_text(encoding="utf-8-sig"))
+                          .get("reminders"), {}) or {}
+        except (OSError, ValueError, AttributeError):
+            return
+        for soort, cfg in oud.items():
+            was = cfg["minutes"] if cfg["enabled"] else None
+            if was != self.reminder_for(soort):
+                lijst = self.eerdere_herinneringen.setdefault(soort, [])
+                if was not in lijst:
+                    lijst.append(was)
+
     def save(self, path: Path | None = None) -> Path:
         p = path or settings_path()
+        self._onthoud_oude_herinneringen(p)
         _write_safely(
             p, json.dumps(self.to_dict(), indent=2, ensure_ascii=False).encode("utf-8")
         )

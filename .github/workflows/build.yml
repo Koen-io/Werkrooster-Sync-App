@@ -68,6 +68,16 @@ jobs:
           pyinstaller WerkroosterSync.spec --noconfirm --workpath .pyibuild
           codesign --force --deep -s - "dist/Werkrooster Sync.app"
           ditto -c -k --keepParent "dist/Werkrooster Sync.app" "WerkroosterSync-macOS.zip"
+      - name: Controleer dat de app start
+        run: |
+          QT_QPA_PLATFORM=offscreen "dist/Werkrooster Sync.app/Contents/MacOS/WerkroosterSync" &
+          PID=$!
+          sleep 20
+          kill -0 $PID && kill $PID
+          LOG="$HOME/Library/Application Support/WerkroosterSync/logboek.txt"
+          cat "$LOG"
+          grep -q "Venster open" "$LOG"
+          ! grep -q "Onverwachte fout" "$LOG"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: WerkroosterSync-macOS
@@ -128,8 +138,12 @@ jobs:
         run: |
           QT_QPA_PLATFORM=offscreen "dist/Werkrooster Sync.app/Contents/MacOS/WerkroosterSync" &
           PID=$!
-          sleep 15
+          sleep 20
           kill -0 $PID && kill $PID
+          LOG="$HOME/Library/Application Support/WerkroosterSync/logboek.txt"
+          cat "$LOG"
+          grep -q "Venster open" "$LOG"
+          ! grep -q "Onverwachte fout" "$LOG"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: WerkroosterSync-macOS-Intel
@@ -157,6 +171,19 @@ jobs:
         run: |
           pip install -r requirements-dev.txt
           pyinstaller WerkroosterSync.spec --noconfirm --workpath .pyibuild
+      - name: Controleer dat de app start
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $p = Start-Process dist\WerkroosterSync.exe -PassThru
+          Start-Sleep 40
+          if ($p.HasExited) { Write-Host "De app is gestopt"; exit 1 }
+          taskkill /F /T /PID $p.Id
+          $log = "$env:APPDATA\WerkroosterSync\logboek.txt"
+          Get-Content $log
+          if (-not (Select-String -Quiet "Venster open" $log)) { exit 1 }
+          if (Select-String -Quiet "Onverwachte fout" $log) { exit 1 }
+          exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: WerkroosterSync-Windows

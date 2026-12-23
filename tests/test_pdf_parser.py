@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from werkrooster_sync.core.classifier import apply_classification
-from werkrooster_sync.core.ics_parser import IcsParseError
 from werkrooster_sync.core.pdf_parser import PdfParseError, parse_pdf
 from werkrooster_sync.core.models import ShiftType
 from werkrooster_sync.core.settings import Settings
@@ -95,9 +94,8 @@ def test_pdf_sync_ids_are_deterministic():
 def test_pdf_parse_error_is_catchable_as_ics_error(tmp_path):
     bad = tmp_path / "geen_rooster.pdf"
     bad.write_bytes(b"%PDF-1.4 not really a pdf")
-    with pytest.raises(IcsParseError):
+    with pytest.raises(PdfParseError):
         parse_pdf(bad, Settings())
-    assert issubclass(PdfParseError, IcsParseError)
 
 
 # ----------------------------------------------------------------------
